@@ -412,8 +412,12 @@ namespace codeLess.Avalonia.Tests
                 w.CurrentSettings.SetAutoSaveMode("onFocusChange");
                 mdTab.Lines[0] = "focus change";
                 w.PrimaryEditor.Canvas.CommitExternalEdit();
+                // (macOS CI once read the old text here; record why a save would be skipped so a recurrence is diagnosable)
+                string why = "eligible=" + AutoSavePolicy.IsEligible(mdTab) + " dirty=" + mdTab.IsDirty + " conflict=" + mdTab.HasExternalDiskConflict +
+                             " review=" + AutoSavePolicy.IsUnderReview(mdTab) + " active=" + ReferenceEquals(w.ActiveTab, mdTab) +
+                             " mode=" + w.CurrentSettings.EffectiveAutoSaveMode;
                 w.ActivateTab(tab);
-                Assert.StartsWith("focus change", File.ReadAllText(md));
+                Assert.True(Pump(() => File.ReadAllText(md).StartsWith("focus change")), "onFocusChange did not save notes.md (" + why + "); disk: " + File.ReadAllText(md));
             }
             finally { Close(w); }
         }
