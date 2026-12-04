@@ -504,9 +504,15 @@ namespace codeLess.Avalonia.Tests
                 var pt = CellCenter(term, 0, 12);
                 Settle(window, term);
 
+                // Clicks within the platform double-click interval keep counting up (3, 4, 5... all select the line), so
+                // a retry fired right after a missed attempt could never get back to a double click on a slow runner
+                // (macOS CI flake): each retry first waits out the interval so the click count starts again at 1.
+                int doubleClickMs = (int)(window.PlatformSettings?.GetDoubleTapTime(PointerType.Mouse).TotalMilliseconds ?? 500) + 100;
+                int tries = 0;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                while (term.GetSelectedText() != "pkg/mod.py:7" && sw.ElapsedMilliseconds < 5000)
+                while (term.GetSelectedText() != "pkg/mod.py:7" && sw.ElapsedMilliseconds < PerfBudget.Wait(8000))
                 {
+                    if (tries++ > 0) Thread.Sleep(doubleClickMs);
                     window.MouseDown(pt, MouseButton.Left, RawInputModifiers.None);
                     window.MouseUp(pt, MouseButton.Left, RawInputModifiers.None);
                     window.MouseDown(pt, MouseButton.Left, RawInputModifiers.None);
@@ -520,8 +526,10 @@ namespace codeLess.Avalonia.Tests
                 window.MouseDown(pt, MouseButton.Left, RawInputModifiers.None);
                 window.MouseUp(pt, MouseButton.Left, RawInputModifiers.None);
                 Dispatcher.UIThread.RunJobs();
-                while (term.GetSelectedText() != "error at pkg/mod.py:7 now" && sw.ElapsedMilliseconds < 5000)
+                sw.Restart();
+                while (term.GetSelectedText() != "error at pkg/mod.py:7 now" && sw.ElapsedMilliseconds < PerfBudget.Wait(8000))
                 {
+                    Thread.Sleep(doubleClickMs);
                     window.MouseDown(pt, MouseButton.Left, RawInputModifiers.None);
                     window.MouseUp(pt, MouseButton.Left, RawInputModifiers.None);
                     window.MouseDown(pt, MouseButton.Left, RawInputModifiers.None);
