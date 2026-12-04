@@ -176,12 +176,12 @@ namespace codeLess.AvaloniaApp
                 if (!string.IsNullOrWhiteSpace(BenchReadyPath) || !string.IsNullOrWhiteSpace(BenchOpenFilePath))
                     mainWindow.StartBenchProbes(BenchReadyPath, BenchOpenFilePath, BenchOpenReportPath, BenchOpenDelayMs);
                 if (!automatedRun)
-                    mainWindow.Opened += (s, e) => Dispatcher.UIThread.Post(mainWindow.MaybeAutoCheckForUpdates, DispatcherPriority.Background);
+                    WhenOpened(mainWindow, () => Dispatcher.UIThread.Post(mainWindow.MaybeAutoCheckForUpdates, DispatcherPriority.Background));
 
                 if (!string.IsNullOrWhiteSpace(NativeSelfTestReportPath))
                 {
                     string report = NativeSelfTestReportPath;
-                    mainWindow.Opened += async (s, e) => await mainWindow.RunNativeSelfTestAsync(report);
+                    WhenOpened(mainWindow, async () => await mainWindow.RunNativeSelfTestAsync(report));
                     var selfTestWatchdog = new System.Threading.Thread(() =>
                     {
                         System.Threading.Thread.Sleep(15000);
@@ -192,19 +192,19 @@ namespace codeLess.AvaloniaApp
                 }
                 else if (!string.IsNullOrWhiteSpace(IdleProbeReportPath))
                 {
-                    mainWindow.Opened += async (s, e) => await mainWindow.RunIdleProbeAsync(IdleProbeReportPath);
+                    WhenOpened(mainWindow, async () => await mainWindow.RunIdleProbeAsync(IdleProbeReportPath));
                 }
                 else if (!string.IsNullOrWhiteSpace(BenchmarkReportPath))
                 {
-                    mainWindow.Opened += async (s, e) => await mainWindow.RunBenchmarkAsync(BenchmarkReportPath);
+                    WhenOpened(mainWindow, async () => await mainWindow.RunBenchmarkAsync(BenchmarkReportPath));
                 }
                 else if (!string.IsNullOrWhiteSpace(SmokeQuitReportPath))
                 {
-                    mainWindow.Opened += async (s, e) => await mainWindow.RunSmokeQuitAsync(SmokeQuitReportPath);
+                    WhenOpened(mainWindow, async () => await mainWindow.RunSmokeQuitAsync(SmokeQuitReportPath));
                 }
                 else if (!string.IsNullOrWhiteSpace(ScreenshotSuiteDir))
                 {
-                    mainWindow.Opened += async (s, e) =>
+                    WhenOpened(mainWindow, async () =>
                     {
                         try
                         {
@@ -215,7 +215,7 @@ namespace codeLess.AvaloniaApp
                             desktop.Shutdown(0);
                             Environment.Exit(0);
                         }
-                    };
+                    });
                 }
                 else if (!string.IsNullOrWhiteSpace(ScreenshotOutputPath))
                 {
@@ -246,11 +246,11 @@ namespace codeLess.AvaloniaApp
                         }
                     }
 
-                    mainWindow.Opened += async (s, e) =>
+                    WhenOpened(mainWindow, async () =>
                     {
                         await Task.Delay(350);
                         CaptureAndExit();
-                    };
+                    });
 
                     // OS thread watchdog for displayless SSH CI VMs where Aqua NSRunLoop does not emit Opened
                     var watchdog = new System.Threading.Thread(() =>
@@ -270,6 +270,31 @@ namespace codeLess.AvaloniaApp
             }
 
             base.OnFrameworkInitializationCompleted();
+        }
+
+        /// <summary>
+        /// Runs <paramref name="action"/> once the window has opened. The window manager shows windows itself
+        /// (CreateNewWindow), and Avalonia raises Opened synchronously inside Show(), so a handler attached afterwards
+        /// never ran: since the multi-window rework neither the automatic update check nor any automation mode
+        /// (--screenshot-suite, --smoke-quit, --bench, --idle-probe, --native-self-test) started.
+        /// </summary>
+        public static void WhenOpened(Window window, Action action)
+        {
+            if (window == null || action == null) return;
+            if (window.IsVisible)
+            {
+                Dispatcher.UIThread.Post(action, DispatcherPriority.Loaded);
+                return;
+            }
+            EventHandler handler = null;
+            handler = (s, e) => { window.Opened -= handler; action(); };
+            window.Opened += handler;
+        }
+
+        public static void WhenOpened(Window window, Func<Task> action)
+        {
+            if (action == null) return;
+            WhenOpened(window, () => { _ = action(); });
         }
     }
 }

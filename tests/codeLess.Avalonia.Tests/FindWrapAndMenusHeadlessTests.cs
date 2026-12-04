@@ -246,6 +246,43 @@ namespace codeLess.Avalonia.Tests
             CloseWindow(w);
         }
 
+        /// <summary>
+        /// macOS report "letters are pressed but not typed until many attempts": with an input-method client attached,
+        /// Avalonia sends plain letters to the input context, which inserts them with no KeyDown. A handled ⌥ shortcut
+        /// produces no text either, so the "swallow the Option symbol" flag stayed armed and ate the next letter.
+        /// </summary>
+        [AvaloniaFact]
+        public void OptionShortcut_WithoutSymbol_DoesNotSwallowNextLetter_TypedWithoutKeyDown()
+        {
+            var (w, tab) = Open("wrap2.txt", "\n");
+            var canvas = w.PrimaryEditor.Canvas;
+            canvas.Focus();
+            bool wrap = tab.WordWrap;
+            Key(canvas, global::Avalonia.Input.Key.None, KeyModifiers.Alt, PhysicalKey.Z); // ⌥Z handled, no "Ω" follows
+            Assert.NotEqual(wrap, tab.WordWrap);
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs(); // the keystroke is over
+            canvas.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "a", Source = canvas });
+            canvas.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "b", Source = canvas });
+            Assert.Equal("ab", tab.Lines[0]);
+            CloseWindow(w);
+        }
+
+        [AvaloniaFact]
+        public void TextInputSuppression_OnlyCoversTheArmingKeystroke()
+        {
+            var s = new TextInputSuppression();
+            Assert.False(s.TryConsume());
+            s.Arm();
+            Assert.True(s.TryConsume());   // same keystroke: the Option symbol is dropped
+            Assert.False(s.TryConsume());  // one-shot
+            s.Arm();
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(s.TryConsume());  // a later keystroke's text is never dropped
+            s.Arm();
+            s.Clear();
+            Assert.False(s.TryConsume());
+        }
+
         // ------------------------------------------------------------------ menus
         /// <summary>Menu items VS Code also lists twice with the same key (same command).</summary>
         private static readonly HashSet<string> Aliases = new HashSet<string>
@@ -277,6 +314,15 @@ namespace codeLess.Avalonia.Tests
             }
             Assert.Equal("⌥⌘F", WorkbenchMenuModel.FormatShortcut("Cmd+Alt+F", true));
             Assert.Equal("⌘K ⌘O", WorkbenchMenuModel.FormatShortcut("Cmd+K Cmd+O", true));
+            // tooltips, welcome page, context menus: the same macOS symbols as the menus (was "Cmd+Shift+P", "Option+...")
+            Assert.Equal("⇧⌘P", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Ctrl+Shift+P"));
+            Assert.Equal("⌘K ⌘O", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Ctrl+K Ctrl+O"));
+            Assert.Equal("⌥⌘I", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Ctrl+Alt+I"));
+            Assert.Equal("Split Editor Right (⌘\\)", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Split Editor Right (Ctrl+\\)"));
+            Assert.Equal("Format Document   (⌥⇧F)", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Format Document   (Shift+Alt+F)"));
+            Assert.Equal("⌃`", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Ctrl+`")); // literal Control, as in VS Code
+            Assert.Equal("⌃G", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Ctrl+G"));
+            Assert.Equal("Continue (F5)", AvaloniaCommandPaletteOverlay.FormatShortcutForMac("Continue (F5)"));
         }
 
         /// <summary>Commands not executed headlessly (quit, new window, OS dialogs, browser, network, processes).</summary>

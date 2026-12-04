@@ -1678,9 +1678,12 @@ namespace codeLess.Studio
         // Undo / Redo & Diffs & Diagnostics
         public Stack<BufferSnapshot> UndoStack = new Stack<BufferSnapshot>();
 
-        /// <summary>Undo keeps full-content snapshots; bound history by count and memory (was unbounded).</summary>
+        /// <summary>Undo keeps full-content snapshots; bound history by count and memory (was unbounded). Per buffer,
+        /// so the byte budget is kept modest (160 MB per tab added up across several large files).</summary>
         public const int MaxUndoSnapshots = 400;
-        public const long MaxUndoBytes = 160L * 1024 * 1024;
+        public const long MaxUndoBytes = 64L * 1024 * 1024;
+        /// <summary>Steps always kept, even past the byte budget (huge files: a few full snapshots, not twenty).</summary>
+        public const int MinUndoSnapshotsKept = 5;
 
         private void TrimUndoHistory()
         {
@@ -1696,7 +1699,7 @@ namespace codeLess.Studio
             while (keep < newestFirst.Length && keep < MaxUndoSnapshots)
             {
                 budget += newestFirst[keep].ApproxBytes;
-                if (budget > MaxUndoBytes && keep >= 20) break;
+                if (budget > MaxUndoBytes && keep >= MinUndoSnapshotsKept) break;
                 keep++;
             }
             Stack<BufferSnapshot> trimmed = new Stack<BufferSnapshot>();

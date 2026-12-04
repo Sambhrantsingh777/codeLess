@@ -107,7 +107,7 @@ namespace codeLess.AvaloniaApp
             {
                 if (e.KeyModifiers.HasFlag(KeyModifiers.Alt))
                 {
-                    suppressNextWindowTextInput = true;
+                    suppressNextWindowTextInput.Arm();
                     PrimaryEditor?.Canvas?.SuppressNextTextInput();
                 }
                 e.Handled = true;
@@ -2619,7 +2619,9 @@ namespace codeLess.AvaloniaApp
 
             foreach (var kv in agentModeButtons)
             {
-                bool active = string.Equals(kv.Key, currentAgentMode, StringComparison.OrdinalIgnoreCase);
+                // "agent" (button id) and "build" (default mode) are the same mode: compare normalized ids, otherwise
+                // no pill ever showed as selected.
+                bool active = string.Equals(AgentUiParity.NormalizeAgentMode(kv.Key, workspaceRoot), AgentUiParity.NormalizeAgentMode(currentAgentMode, workspaceRoot), StringComparison.OrdinalIgnoreCase);
                 kv.Value.Background = active ? WorkbenchStyles.B(UiTokens.ListActiveSelection(currentTheme, UiTokens.InputBackground(currentTheme))) : Brushes.Transparent;
                 kv.Value.Foreground = new SolidColorBrush(active ? textPrimary : textSecondary);
                 kv.Value.BorderThickness = new Thickness(1);
@@ -3214,7 +3216,7 @@ namespace codeLess.AvaloniaApp
             });
             stack.Children.Add(new TextBlock
             {
-                Text = "AI-First Polyglot IDE & Multi-Harness Engineering Workbench\nBuilt by Savatarr — Native Windows, macOS & Linux Edition",
+                Text = "Native code editor with a built-in AI agent\nBy Savatarr · Windows, macOS and Linux",
                 FontSize = 12.5,
                 Foreground = new SolidColorBrush(textSecondary)
             });
@@ -3761,8 +3763,9 @@ namespace codeLess.AvaloniaApp
                 {
                     Content = "Deny",
                     Padding = new Thickness(14, 5),
-                    Background = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(currentTheme.AccentPrimary)),
-                    Foreground = Brushes.White
+                    Classes = { "primary" },
+                    Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)),
+                    Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme))
                 };
                 allow.Click += (s, e) => { ModalHost.CloseModal(); tcs.TrySetResult(true); };
                 deny.Click += (s, e) => { ModalHost.CloseModal(); tcs.TrySetResult(false); };

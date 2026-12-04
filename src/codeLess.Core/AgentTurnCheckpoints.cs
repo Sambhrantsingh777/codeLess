@@ -1098,6 +1098,9 @@ namespace codeLess.Studio
     /// </summary>
     public sealed class StagedTurnHistory
     {
+        /// <summary>Undo depth in agent turns. Each snapshot copies the cumulative staged files (before and after),
+        /// so an uncapped history grew with turns × staged size for the whole session.</summary>
+        public const int MaxSnapshots = 50;
         private readonly object sync = new object();
         private readonly List<StagedTurnSnapshot> snapshots = new List<StagedTurnSnapshot>();
         private readonly Dictionary<string, string> currentStaged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1205,6 +1208,7 @@ namespace codeLess.Studio
                 }
 
                 snapshots.Add(snap);
+                if (snapshots.Count > MaxSnapshots) snapshots.RemoveRange(0, snapshots.Count - MaxSnapshots);
                 currentStaged.Clear();
                 foreach (KeyValuePair<string, string> kv in snap.AfterStaged)
                     currentStaged[kv.Key] = kv.Value;

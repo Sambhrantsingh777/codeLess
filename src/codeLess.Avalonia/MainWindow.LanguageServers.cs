@@ -318,7 +318,7 @@ namespace codeLess.AvaloniaApp
             var disableAll = new CheckBox { Content = "Disable all language servers", IsChecked = settings.DisableLanguageServers };
             var autoInstall = new CheckBox { Content = "Install missing language servers automatically (into " + LanguageServerInstaller.DefaultManagedRoot() + ")", IsChecked = settings.AutoInstallLanguageServers, Name = "LspAutoInstallCheck" };
             var detected = new TextBlock { Text = "Detecting installed language servers…", FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Foreground = AvaloniaColorHelper.ToBrush(currentTheme.TextSecondary) };
-            var save = new Button { Content = "Save", Padding = new Thickness(16, 4), Background = AvaloniaColorHelper.ToBrush(currentTheme.AccentPrimary), Foreground = Brushes.White };
+            var save = new Button { Content = "Save", Padding = new Thickness(16, 4), Classes = { "primary" }, Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)), Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme)) };
             var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 4) };
             cancel.Click += (s, e) => ModalHost.CloseModal();
             save.Click += (s, e) =>

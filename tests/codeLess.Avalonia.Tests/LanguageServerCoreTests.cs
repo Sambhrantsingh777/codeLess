@@ -376,6 +376,41 @@ namespace codeLess.Avalonia.Tests
             buf.SyncLinesFromContent();
         }
 
+        /// <summary>RAM report: a server started for a file outside the workspace stayed alive after the file closed.</summary>
+        [Fact]
+        public void OutOfWorkspaceServer_StopsAfterLastDocumentCloses_WorkspaceServerKeepsRunning()
+        {
+            if (!Available) return;
+            var m = NewManager();
+            m.IdleShutdownMs = 150;
+            string outside = Path.Combine(Path.GetTempPath(), "codeLess_LspOut_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(outside);
+            try
+            {
+                string outFile = Path.Combine(outside, "other.py");
+                File.WriteAllText(outFile, "x = 1\n");
+                var inside = NewBuffer("main.py", "y = 2\n");
+                m.OpenDocument(inside.FilePath, () => LspEditing.BufferText(inside));
+                m.OpenDocument(outFile, () => "x = 1\n");
+                WaitUntil(() => m.GetStatus(outFile)?.State == LanguageServerState.Running, what: "outside server running");
+                WaitUntil(() => m.GetStatus(inside.FilePath)?.State == LanguageServerState.Running, what: "workspace server running");
+                Assert.Equal(2, m.GetInstances().Count);
+
+                // reopening within the idle window cancels the shutdown
+                m.CloseDocument(outFile);
+                m.OpenDocument(outFile, () => "x = 1\n");
+                Thread.Sleep(PerfBudget.Wait(400));
+                Assert.Equal(2, m.GetInstances().Count);
+
+                m.CloseDocument(outFile);
+                WaitUntil(() => m.GetInstances().Count == 1, ms: PerfBudget.Wait(10000), what: "idle outside server stopped");
+                m.CloseDocument(inside.FilePath);
+                Thread.Sleep(PerfBudget.Wait(400));
+                Assert.Single(m.GetInstances()); // the workspace folder's server stays (VS Code)
+            }
+            finally { try { Directory.Delete(outside, true); } catch { } }
+        }
+
         [Fact]
         public void Sync_Diagnostics_Completion_Hover_Signature_Definition_References_Formatting_Symbols()
         {

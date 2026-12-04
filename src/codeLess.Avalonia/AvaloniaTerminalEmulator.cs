@@ -167,7 +167,11 @@ namespace codeLess.AvaloniaApp
             }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
             // focus changes switch between the filled and the outline cursor
             GotFocus += (s, e) => gridCanvas.CursorLayer.InvalidateVisual();
-            LostFocus += (s, e) => gridCanvas.CursorLayer.InvalidateVisual();
+            LostFocus += (s, e) =>
+            {
+                if (gridCanvas.IsImeComposing) gridCanvas.SetImePreedit(null); // interrupted composition (see editor)
+                gridCanvas.CursorLayer.InvalidateVisual();
+            };
         }
 
         private readonly UiTimerGate cursorGate;
@@ -1103,13 +1107,13 @@ namespace codeLess.AvaloniaApp
         }
 
         private double wheelAccum;
-        private bool suppressNextTextInput;
+        private readonly TextInputSuppression suppressNextTextInput = new TextInputSuppression();
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            // A new physical key press always clears stale suppression: Ctrl+C etc. produce no TextInput, and a
-            // dangling flag swallowed the next typed character.
-            suppressNextTextInput = false;
+            // A new key press clears stale suppression. (Not sufficient on its own: on macOS plain letters reach
+            // OnTextInput without a KeyDown, so the suppression also expires with the keystroke that armed it.)
+            suppressNextTextInput.Clear();
             base.OnKeyDown(e);
             // Pressing Cmd/Ctrl while the pointer rests over a link reveals it without having to move the mouse.
             if (IsLinkModifierKey(e.Key))
@@ -1192,7 +1196,7 @@ namespace codeLess.AvaloniaApp
                 string ch = PrintableForKey(e.Key, shift);
                 if (ch != null)
                 {
-                    suppressNextTextInput = true;
+                    suppressNextTextInput.Arm();
                     ScrollToBottom();
                     ClearSelection();
                     owner.WriteAutomatedInput("\x1b" + ch);
@@ -1209,7 +1213,7 @@ namespace codeLess.AvaloniaApp
                 ClearSelection();
                 owner.WriteAutomatedInput(vt);
                 e.Handled = true;
-                if (alt || ctrl) suppressNextTextInput = true;
+                if (alt || ctrl) suppressNextTextInput.Arm();
             }
         }
 
@@ -1378,10 +1382,9 @@ namespace codeLess.AvaloniaApp
         {
             base.OnTextInput(e);
             if (string.IsNullOrEmpty(e.Text)) return;
-            if (suppressNextTextInput)
+            if (suppressNextTextInput.TryConsume())
             {
                 // The key was already encoded in OnKeyDown (Alt-as-Meta, Ctrl combos).
-                suppressNextTextInput = false;
                 e.Handled = true;
                 return;
             }

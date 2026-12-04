@@ -28,7 +28,6 @@ namespace codeLess.AvaloniaApp
         private readonly StackPanel root = new StackPanel { Spacing = 10, Margin = new Thickness(28, 18, 28, 40), MaxWidth = 980, HorizontalAlignment = HorizontalAlignment.Left };
         private readonly List<KeyValuePair<int, Control>> lineAnchors = new List<KeyValuePair<int, Control>>();
         private readonly Dictionary<string, Control> headingAnchors = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, Bitmap> remoteImageCache = new Dictionary<string, Bitmap>();
         private StudioTheme theme = StudioTheme.GetById(StudioTheme.DefaultThemeId);
         private string lastText;
         private int lastSyncedLine = -1;
@@ -347,19 +346,15 @@ namespace codeLess.AvaloniaApp
                 if (local.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) return placeholder;
                 try
                 {
-                    if (File.Exists(local))
-                    {
-                        var bmp = new Bitmap(local);
-                        return MakeImage(bmp, img);
-                    }
+                    var bmp = MarkdownImageCache.GetLocal(local);
+                    if (bmp != null) return MakeImage(bmp, img);
                 }
                 catch { }
                 return placeholder;
             }
             if (MarkdownLinkResolver.IsRemoteImage(img.Url))
             {
-                Bitmap cached;
-                lock (remoteImageCache) remoteImageCache.TryGetValue(img.Url, out cached);
+                Bitmap cached = MarkdownImageCache.Get(MarkdownImageCache.RemoteKey(img.Url));
                 if (cached != null) return MakeImage(cached, img);
                 string reason;
                 if (!NetworkLedger.Check(NetworkFeature, "GET", img.Url, out reason))
@@ -380,8 +375,8 @@ namespace codeLess.AvaloniaApp
                     {
                         try
                         {
-                            var bmp = new Bitmap(new MemoryStream(data));
-                            lock (remoteImageCache) remoteImageCache[url] = bmp;
+                            var bmp = MarkdownImageCache.Decode(new MemoryStream(data));
+                            MarkdownImageCache.Put(MarkdownImageCache.RemoteKey(url), bmp);
                             host.Content = MakeImage(bmp, img);
                         }
                         catch { }
@@ -398,5 +393,93 @@ namespace codeLess.AvaloniaApp
             if (!string.IsNullOrEmpty(img.Text)) ToolTip.SetTip(image, img.Text);
             return image;
         }
+    }
+
+    /// <summary>
+    /// Decoded images of the Markdown preview, shared by every preview and reused across re-renders (the preview
+    /// re-renders 250 ms after each edit; decoding every local image again each time grew native memory by the full
+    /// decoded size per pause). Wide images are decoded at most <see cref="MaxDecodeWidth"/> pixels wide (the preview
+    /// shows them at most 900 px wide); the cache is an LRU bounded by count and approximate decoded bytes.
+    /// </summary>
+    public static class MarkdownImageCache
+    {
+        public const int MaxDecodeWidth = 1800;
+        public const int MaxEntries = 48;
+        public const long MaxBytes = 96L * 1024 * 1024;
+        private static readonly object sync = new object();
+        private static readonly LinkedList<KeyValuePair<string, Bitmap>> lru = new LinkedList<KeyValuePair<string, Bitmap>>();
+        private static readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Bitmap>>> map = new Dictionary<string, LinkedListNode<KeyValuePair<string, Bitmap>>>(StringComparer.Ordinal);
+        private static long bytes;
+
+        public static int Count { get { lock (sync) return map.Count; } }
+        public static long ApproxBytes { get { lock (sync) return bytes; } }
+
+        public static string RemoteKey(string url) => "url:" + url;
+
+        /// <summary>Cached decode of a local image file (re-decoded when its size or timestamp changes); null if unreadable.</summary>
+        public static Bitmap GetLocal(string path)
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists) return null;
+            string key = "file:" + fi.FullName + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+            var hit = Get(key);
+            if (hit != null) return hit;
+            Bitmap bmp;
+            using (var fs = File.OpenRead(path)) bmp = Decode(fs);
+            Put(key, bmp);
+            return bmp;
+        }
+
+        /// <summary>Decodes, downscaling images wider than <see cref="MaxDecodeWidth"/>.</summary>
+        public static Bitmap Decode(Stream stream)
+        {
+            var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            ms.Position = 0;
+            var full = new Bitmap(ms);
+            if (full.PixelSize.Width <= MaxDecodeWidth) return full;
+            full.Dispose();
+            ms.Position = 0;
+            return Bitmap.DecodeToWidth(ms, MaxDecodeWidth, BitmapInterpolationMode.HighQuality);
+        }
+
+        public static Bitmap Get(string key)
+        {
+            lock (sync)
+            {
+                LinkedListNode<KeyValuePair<string, Bitmap>> node;
+                if (!map.TryGetValue(key, out node)) return null;
+                lru.Remove(node);
+                lru.AddFirst(node);
+                return node.Value.Value;
+            }
+        }
+
+        public static void Put(string key, Bitmap bmp)
+        {
+            if (key == null || bmp == null) return;
+            lock (sync)
+            {
+                LinkedListNode<KeyValuePair<string, Bitmap>> old;
+                if (map.TryGetValue(key, out old)) { lru.Remove(old); map.Remove(key); bytes -= SizeOf(old.Value.Value); }
+                map[key] = lru.AddFirst(new KeyValuePair<string, Bitmap>(key, bmp));
+                bytes += SizeOf(bmp);
+                // Evicted bitmaps are not disposed: an open preview may still display them; they are collected once unused.
+                while (lru.Count > 1 && (lru.Count > MaxEntries || bytes > MaxBytes))
+                {
+                    var last = lru.Last;
+                    lru.RemoveLast();
+                    map.Remove(last.Value.Key);
+                    bytes -= SizeOf(last.Value.Value);
+                }
+            }
+        }
+
+        public static void ClearForTests()
+        {
+            lock (sync) { lru.Clear(); map.Clear(); bytes = 0; }
+        }
+
+        private static long SizeOf(Bitmap b) => (long)b.PixelSize.Width * b.PixelSize.Height * 4;
     }
 }

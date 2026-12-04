@@ -146,12 +146,64 @@ namespace codeLess.Studio
 
         public static Color ButtonPrimaryBackground(StudioTheme t)
         {
-            return t.AccentPrimary;
+            return AccentFill(t);
         }
 
         public static Color ButtonPrimaryHover(StudioTheme t)
         {
-            return Blend(t.AccentPrimary, Color.Black, 0.12);
+            Color fill = AccentFill(t);
+            // dark text: lighten on hover so the text keeps its contrast; white text: darken
+            return OnAccentIsDark(t) ? Blend(fill, Color.White, 0.14) : Blend(fill, Color.Black, 0.12);
+        }
+
+        /// <summary>WCAG 2 contrast ratio of two opaque colors (1..21).</summary>
+        public static double ContrastRatio(Color a, Color b)
+        {
+            double la = RelativeLuminance(a), lb = RelativeLuminance(b);
+            if (la < lb) { double tmp = la; la = lb; lb = tmp; }
+            return (la + 0.05) / (lb + 0.05);
+        }
+
+        public static double RelativeLuminance(Color c)
+        {
+            return 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+        }
+
+        private static double Linear(int v)
+        {
+            double x = v / 255.0;
+            return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4);
+        }
+
+        private static readonly Color DarkOnAccent = Color.FromArgb(24, 24, 24);
+        /// <summary>Minimum contrast of text on accent fills (WCAG AA for normal text).</summary>
+        public const double AccentTextContrast = 4.5;
+
+        /// <summary>True when text on the accent fill is near-black (light accents: Monokai yellow, Catppuccin mauve...).</summary>
+        public static bool OnAccentIsDark(StudioTheme t)
+        {
+            if (t == null) return false;
+            Color a = t.AccentPrimary;
+            if (ContrastRatio(a, Color.White) >= AccentTextContrast) return false;
+            return ContrastRatio(a, DarkOnAccent) >= 7.0;
+        }
+
+        /// <summary>
+        /// Fill of accent surfaces that carry text (primary buttons, badges, Accept): the accent itself when white or
+        /// near-black text reads well on it, otherwise the accent darkened just enough for white text to reach 4.5:1.
+        /// (White text on mid-tone accents was 2.4:1 on Mariana teal and 3.2-4.3:1 on several blues.)
+        /// </summary>
+        public static Color AccentFill(StudioTheme t)
+        {
+            if (t == null) return Color.FromArgb(0, 95, 184);
+            Color a = t.AccentPrimary;
+            if (ContrastRatio(a, Color.White) >= AccentTextContrast || OnAccentIsDark(t)) return a;
+            for (int i = 1; i <= 20; i++)
+            {
+                Color d = Blend(a, Color.Black, i * 0.03);
+                if (ContrastRatio(d, Color.White) >= AccentTextContrast) return d;
+            }
+            return Blend(a, Color.Black, 0.6);
         }
 
         public static Color ButtonPrimaryForeground(StudioTheme t)
@@ -159,13 +211,10 @@ namespace codeLess.Studio
             return OnAccent(t);
         }
 
-        /// <summary>Text/glyph color on an accent fill: white, or near-black for light accents (e.g. Monokai).</summary>
+        /// <summary>Text/glyph color on <see cref="AccentFill"/>: white, or near-black for light accents (e.g. Monokai).</summary>
         public static Color OnAccent(StudioTheme t)
         {
-            if (t == null) return Color.White;
-            Color a = t.AccentPrimary;
-            double lum = (0.299 * a.R + 0.587 * a.G + 0.114 * a.B) / 255.0;
-            return lum > 0.62 ? Color.FromArgb(24, 24, 24) : Color.White;
+            return OnAccentIsDark(t) ? DarkOnAccent : Color.White;
         }
 
         public static Color ButtonSecondaryBackground(StudioTheme t)
@@ -247,7 +296,7 @@ namespace codeLess.Studio
         /// <summary>Left workspace badge ("remote indicator" position) — the only accent fill in the status bar.</summary>
         public static Color StatusBadgeBackground(StudioTheme t)
         {
-            return t.AccentPrimary;
+            return AccentFill(t);
         }
 
         /// <summary>Shortens a transient status message so it never pushes the right-hand items off the bar.</summary>

@@ -1127,8 +1127,9 @@ namespace codeLess.AvaloniaApp
                 FontSize = 11.5,
                 FontWeight = FontWeight.SemiBold,
                 Padding = new Thickness(10, 4),
-                Background = new SolidColorBrush(Color.FromRgb(59, 130, 246)),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme))
             };
             var escBtn = new Button
             {
@@ -1342,7 +1343,7 @@ namespace codeLess.AvaloniaApp
             titleStack.Children.Add(new TextBlock
             {
                 Name = "WelcomeSubtitleText",
-                Text = "AI-First Polyglot IDE & Multi-Harness Engineering Workbench",
+                Text = "Native code editor with a built-in AI agent",
                 FontSize = UiTokens.FontUi + 1
             });
             heroRow.Children.Add(titleStack);
@@ -1411,9 +1412,9 @@ namespace codeLess.AvaloniaApp
 
             var walkthroughs = new (string Title, string Desc, string ActionId)[]
             {
-                ("Configure BYOK AI Providers & Keys", "Connect OpenAI, Anthropic, Gemini, DeepSeek, Groq, or local Ollama models.", "byok-dialog"),
-                ("Autonomous Verification & Tool Harness", "Run tool-calling agents with build/test loops and inline diff previews.", "open-chat"),
-                ("Customize Color Themes & Layout", "Switch between 11 built-in dark and light studio themes with live preview.", "theme-picker")
+                ("Set Up AI Providers", "Use your own keys for OpenAI, Anthropic, Gemini, DeepSeek or Groq, or local Ollama models.", "byok-dialog"),
+                ("Work with the Agent", "Let the agent edit files, run builds and tests, and review every change as an inline diff.", "open-chat"),
+                ("Choose a Color Theme", "Preview and switch between " + StudioTheme.GetBuiltInThemes().Count + " built-in light and dark themes.", "theme-picker")
             };
             foreach (var wt in walkthroughs)
             {
@@ -2214,6 +2215,9 @@ namespace codeLess.AvaloniaApp
         {
             base.OnLostFocus(e);
             ClearLinkHover();
+            // A composition interrupted by a focus change may never get its "unmark": a stale preedit kept
+            // IsImeComposing true, and OnKeyDown then ignored Enter / Backspace / arrows.
+            if (IsImeComposing) SetImePreedit(null);
         }
 
         protected override void OnKeyUp(KeyEventArgs e)
@@ -4370,7 +4374,7 @@ namespace codeLess.AvaloniaApp
                 return;
             }
             if (linkHover != null) ClearLinkHover();
-            suppressTextInputAfterShortcut = false;
+            suppressTextInputAfterShortcut.Clear();
             // find option toggles work while the editor has focus too (VS Code: Alt+C/W/R/P/L, Cmd+Option+... on macOS)
             if (owner.TryHandleFindOptionKey(e)) return;
             if (!ctrlOrCmd && (e.Key == Key.Back || e.Key == Key.Delete || e.Key == Key.Enter || e.Key == Key.Tab))
@@ -5124,13 +5128,13 @@ namespace codeLess.AvaloniaApp
             InvalidateVisual();
         }
 
-        private bool suppressTextInputAfterShortcut;
+        private readonly TextInputSuppression suppressTextInputAfterShortcut = new TextInputSuppression();
 
         /// <summary>
         /// Swallows the text input that macOS sends after an Option shortcut the editor handled (⌥Z = "Ω", ⌥⌘C = "ç"):
-        /// the next text input is dropped unless another key goes down first.
+        /// only text that arrives for the same keystroke is dropped (see <see cref="TextInputSuppression"/>).
         /// </summary>
-        public void SuppressNextTextInput() { suppressTextInputAfterShortcut = true; }
+        public void SuppressNextTextInput() { suppressTextInputAfterShortcut.Arm(); }
 
         /// <summary>View: Toggle Word Wrap = Alt+Z (⌥Z on macOS), by key or by physical key (layouts / Option symbols).</summary>
         public static bool IsToggleWordWrapKey(Key key, PhysicalKey physical, KeyModifiers mods)
@@ -5144,9 +5148,8 @@ namespace codeLess.AvaloniaApp
         {
             if (Buffer != null && (Buffer.IsReadOnly || Buffer.IsReadOnlyDiffPreview)) { e.Handled = true; return; }
             base.OnTextInput(e);
-            if (suppressTextInputAfterShortcut)
+            if (suppressTextInputAfterShortcut.TryConsume())
             {
-                suppressTextInputAfterShortcut = false;
                 e.Handled = true;
                 return;
             }

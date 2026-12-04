@@ -281,7 +281,7 @@ namespace codeLess.AvaloniaApp
             string opt = FindOptionToggles.OptionForKey(e.Key, e.PhysicalKey, e.KeyModifiers);
             if (opt != FindOptionToggles.MatchCase && opt != FindOptionToggles.WholeWord && opt != FindOptionToggles.Regex) return false;
             ToggleWorkspaceSearchOption(opt);
-            suppressNextWindowTextInput = true;
+            suppressNextWindowTextInput.Arm();
             e.Handled = true;
             return true;
         }

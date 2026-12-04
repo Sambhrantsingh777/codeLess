@@ -643,16 +643,34 @@ namespace codeLess.AvaloniaApp
         public static string FormatShortcutForPlatform(string shortcut)
         {
             if (string.IsNullOrEmpty(shortcut)) return "";
-            if (MacKeymap.IsMacOS)
+            return MacKeymap.IsMacOS ? FormatShortcutForMac(shortcut) : shortcut;
+        }
+
+        // A key combination (or chord) inside display text: "Ctrl+Shift+P", "Ctrl+K Ctrl+O", "Split Editor Right (Ctrl+\\)".
+        private static readonly System.Text.RegularExpressions.Regex ShortcutToken = new System.Text.RegularExpressions.Regex(
+            @"(?:(?:Ctrl|Cmd|Alt|Option|Shift|Meta)\+)+(?:\+|[^\s()+,]+)(?: (?:(?:Ctrl|Cmd|Alt|Option|Shift|Meta)\+)+(?:\+|[^\s()+,]+))*");
+
+        /// <summary>
+        /// macOS display form, as in VS Code and the native menus: modifier symbols in ⌃⌥⇧⌘ order ("⇧⌘P", "⌘K ⌘O"),
+        /// Ctrl shown as ⌘ except the bindings VS Code keeps on literal Control (⌃`, ⌃G, ⌃Tab, ⌃-).
+        /// Shortcuts embedded in tooltip text are converted in place. (Was "Cmd+Shift+P" / "Option+...".)
+        /// </summary>
+        public static string FormatShortcutForMac(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return ShortcutToken.Replace(text, m =>
             {
-                // VS Code's macOS keymap keeps literal Control for these (Cmd+G is Find Next, Cmd+Tab is the app switcher).
-                if (shortcut == "Ctrl+`" || shortcut == "Ctrl+G" || shortcut == "Ctrl+Shift+G" || shortcut == "Ctrl+Tab" ||
-                    shortcut == "Ctrl+Shift+Tab" || shortcut == "Ctrl+-" || shortcut == "Ctrl+Shift+-") return shortcut;
-                return shortcut
-                    .Replace("Ctrl+", "Cmd+")
-                    .Replace("Alt+", "Option+");
-            }
-            return shortcut;
+                var chords = m.Value.Split(' ');
+                for (int i = 0; i < chords.Length; i++)
+                {
+                    string c = chords[i];
+                    bool literalControl = c == "Ctrl+`" || c == "Ctrl+G" || c == "Ctrl+Shift+G" || c == "Ctrl+Tab" ||
+                                          c == "Ctrl+Shift+Tab" || c == "Ctrl+-" || c == "Ctrl+Shift+-";
+                    if (!literalControl) c = c.Replace("Ctrl+", "Cmd+");
+                    chords[i] = WorkbenchMenuModel.FormatShortcut(c, true);
+                }
+                return string.Join(" ", chords);
+            });
         }
 
         public void CycleSelection(int delta = 1)
@@ -978,8 +996,9 @@ namespace codeLess.AvaloniaApp
                 Content = dirtyTabs.Count > 1 ? "Save All" : "Save",
                 FontWeight = FontWeight.SemiBold,
                 Padding = new Thickness(14, 6),
-                Background = new SolidColorBrush(accent),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(theme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(theme))
             };
             var dontSaveBtn = new Button
             {
@@ -1044,8 +1063,9 @@ namespace codeLess.AvaloniaApp
                 Content = "OK",
                 FontWeight = FontWeight.SemiBold,
                 Padding = new Thickness(16, 5),
-                Background = new SolidColorBrush(accent),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(theme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(theme))
             };
             var cancelBtn = new Button
             {

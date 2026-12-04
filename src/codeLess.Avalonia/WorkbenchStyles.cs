@@ -142,11 +142,12 @@ namespace codeLess.AvaloniaApp
             r["CheckBoxCheckBackgroundStrokeUnchecked"] = B(UiTokens.CheckBoxBorder(t));
             r["CheckBoxCheckBackgroundStrokeUncheckedPointerOver"] = B(UiTokens.Blend(UiTokens.CheckBoxBorder(t), t.FgPrimary, 0.25));
             r["CheckBoxCheckBackgroundStrokeUncheckedPressed"] = focus;
-            r["CheckBoxCheckBackgroundFillChecked"] = accent;
-            r["CheckBoxCheckBackgroundFillCheckedPointerOver"] = accent;
-            r["CheckBoxCheckBackgroundFillCheckedPressed"] = accent;
-            r["CheckBoxCheckBackgroundStrokeCheckedPointerOver"] = accent;
-            r["CheckBoxCheckBackgroundStrokeCheckedPressed"] = accent;
+            var accentFill = B(UiTokens.AccentFill(t)); // carries the OnAccent check glyph
+            r["CheckBoxCheckBackgroundFillChecked"] = accentFill;
+            r["CheckBoxCheckBackgroundFillCheckedPointerOver"] = accentFill;
+            r["CheckBoxCheckBackgroundFillCheckedPressed"] = accentFill;
+            r["CheckBoxCheckBackgroundStrokeCheckedPointerOver"] = accentFill;
+            r["CheckBoxCheckBackgroundStrokeCheckedPressed"] = accentFill;
             r["CheckBoxCheckGlyphForegroundChecked"] = B(UiTokens.OnAccent(t));
             r["CheckBoxCheckGlyphForegroundCheckedPointerOver"] = B(UiTokens.OnAccent(t));
             r["CheckBoxCheckGlyphForegroundCheckedPressed"] = B(UiTokens.OnAccent(t));

@@ -802,8 +802,9 @@ namespace codeLess.AvaloniaApp
                 Content = "▶ Run in Terminal",
                 FontSize = 11,
                 Padding = new Thickness(10, 4),
-                Background = new SolidColorBrush(accent),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme))
             };
             var skipBtn = new Button
             {

@@ -315,8 +315,9 @@ namespace codeLess.AvaloniaApp
             {
                 Content = env.SupportsAutomaticInstall ? "Download and Install" : "Download",
                 Padding = new Thickness(16, 5),
-                Background = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(currentTheme.AccentPrimary)),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme))
             };
             var notesBtn = new Button { Content = "Release Notes", Padding = new Thickness(12, 5) };
             var skip = new Button { Content = "Skip This Version", Padding = new Thickness(12, 5) };

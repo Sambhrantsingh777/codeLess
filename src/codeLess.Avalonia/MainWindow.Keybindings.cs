@@ -73,7 +73,7 @@ namespace codeLess.AvaloniaApp
             keybindings.BindAction("editor.action.toggleWordWrap", () =>
             {
                 ToggleWordWrapCommand();
-                suppressNextWindowTextInput = true;
+                suppressNextWindowTextInput.Arm();
                 PrimaryEditor?.Canvas?.SuppressNextTextInput();
                 RefreshNativeCheckStates();
             });

@@ -239,7 +239,7 @@ namespace codeLess.AvaloniaApp
             };
         }
 
-        private bool suppressNextWindowTextInput;
+        private readonly TextInputSuppression suppressNextWindowTextInput = new TextInputSuppression();
 
         /// <summary>Tests: the Settings dialog's apply step for tab size / insert spaces / word wrap.</summary>
         public void ApplyEditorIndentAndWrapSettingsForTest(StudioSettings s) => ApplyEditorIndentAndWrapSettings(s);
@@ -251,7 +251,7 @@ namespace codeLess.AvaloniaApp
             AddHandler(TextInputEvent, (s, e) =>
             {
                 // macOS sends the Option character (⌥Z = "Ω") after a shortcut we handled: drop it
-                if (suppressNextWindowTextInput) { suppressNextWindowTextInput = false; e.Handled = true; }
+                if (suppressNextWindowTextInput.TryConsume()) e.Handled = true;
             }, global::Avalonia.Interactivity.RoutingStrategies.Tunnel);
         }
 
@@ -261,12 +261,12 @@ namespace codeLess.AvaloniaApp
         /// </summary>
         private void OnGlobalMenuKeyDown(object sender, KeyEventArgs e)
         {
-            suppressNextWindowTextInput = false;
+            suppressNextWindowTextInput.Clear();
             if (e.Handled) return;
             if (AvaloniaVirtualEditorCanvas.IsToggleWordWrapKey(e.Key, e.PhysicalKey, e.KeyModifiers) && !(e.Source is Visual v && IsFromTerminal(v)))
             {
                 ToggleWordWrapCommand();
-                suppressNextWindowTextInput = true;
+                suppressNextWindowTextInput.Arm();
                 RefreshNativeCheckStates();
                 e.Handled = true;
             }

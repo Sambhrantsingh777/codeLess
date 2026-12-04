@@ -43,6 +43,9 @@ namespace codeLess.Studio
         /// <summary>Overrides the resolved verification command (tests).</summary>
         public VerificationCommand CommandOverride;
         public readonly List<AgentChangeSet> ChangeSets = new List<AgentChangeSet>();
+        /// <summary>Settled change sets (nothing pending) kept after newer ones arrive; older settled sets are dropped
+        /// (they hold full base / proposed texts and nothing looks them up again).</summary>
+        public const int MaxSettledChangeSets = 20;
         public readonly StagedTurnHistory StagedHistory = new StagedTurnHistory();
         private readonly object gate = new object();
         private AgentTurnCheckpointStore store;
@@ -138,7 +141,7 @@ namespace codeLess.Studio
             cs.TurnId = string.IsNullOrEmpty(turnId) ? AgentTurnCheckpointStore.NewTurnId() : turnId;
             if (cs.Files.Count > 0)
             {
-                lock (gate) ChangeSets.Add(cs);
+                lock (gate) { ChangeSets.Add(cs); PruneSettledLocked(); }
                 StagedHistory.RecordTurn(cs.TurnId, label, null, staged);
             }
             return cs;
@@ -160,7 +163,17 @@ namespace codeLess.Studio
         public void Register(AgentChangeSet cs)
         {
             if (cs == null) return;
-            lock (gate) if (!ChangeSets.Contains(cs)) ChangeSets.Add(cs);
+            lock (gate) if (!ChangeSets.Contains(cs)) { ChangeSets.Add(cs); PruneSettledLocked(); }
+        }
+
+        private void PruneSettledLocked()
+        {
+            int settled = 0;
+            for (int i = ChangeSets.Count - 1; i >= 0; i--)
+            {
+                if (ChangeSets[i].HasPending) continue;
+                if (++settled > MaxSettledChangeSets) ChangeSets.RemoveAt(i);
+            }
         }
 
         /// <summary>Replaces proposals with <paramref name="staged"/> (after repair turns), adding new files.</summary>

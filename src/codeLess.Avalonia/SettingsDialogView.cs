@@ -182,7 +182,7 @@ namespace codeLess.AvaloniaApp
             BeginSection("Editor");
             AddLabeled("Font Size", fontBox, "editor.fontSize");
             AddLabeled("Tab Size", tabBox, "editor.tabSize");
-            var wrapChk = AddCheck("Word wrap (Alt+Z)", settings.WordWrap, "editor.wordWrap");
+            var wrapChk = AddCheck(AvaloniaCommandPaletteOverlay.FormatShortcutForPlatform("Word wrap (Alt+Z)"), settings.WordWrap, "editor.wordWrap");
             var insertSpacesChk = AddCheck("Insert spaces when pressing Tab", settings.InsertSpaces, "editor.insertSpaces");
             var detectIndentChk = AddCheck("Detect indentation from the file's content and .editorconfig", settings.DetectIndentation, "editor.detectIndentation");
             var niceties = EditorNicetiesSettingsPanel.Build(settings, theme, AvaloniaColorHelper.ToAvColor(theme.TextPrimary));

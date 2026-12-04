@@ -312,6 +312,8 @@ namespace codeLess.AvaloniaApp
             set { if (chatAtMentionListBox != null) chatAtMentionListBox.SelectedIndex = value; }
         }
         private readonly Dictionary<string, Button> agentModeButtons = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Tests: the composer's Build / Plan pills by mode id ("agent", "plan").</summary>
+        public IReadOnlyDictionary<string, Button> AgentModeButtons => agentModeButtons;
         private ComboBox chatProviderCombo;
         private ComboBox chatModelCombo;
         private Button chatSendBtn;
@@ -2397,7 +2399,7 @@ namespace codeLess.AvaloniaApp
             var pillTheme = currentTheme ?? StudioTheme.GetById(StudioTheme.DefaultThemeId);
             var addCtxBtn = new Button
             {
-                Content = "+ @ Context",
+                Content = "+ Add Context",
                 FontSize = UiTokens.FontSmall - 0.5,
                 Padding = new Thickness(6, 1),
                 MinHeight = 20,
@@ -4035,13 +4037,32 @@ namespace codeLess.AvaloniaApp
                     Height = 22,
                     Margin = new Thickness(8, 0, 6, 0)
                 };
-                rowGrid.Children.Add(new TextBlock
+                // VS Code: a real close button, shown on the active row and on hover; unsaved files show a dot instead
+                // until hovered. (Was a "✕" text glyph on every row that activated the editor when clicked.)
+                var dirtyDot = new TextBlock
                 {
-                    Text = captured.IsDirty ? "●" : "✕",
+                    Name = "OpenEditorDirtyDot",
+                    Text = "●",
                     FontSize = 10,
-                    Foreground = new SolidColorBrush(captured.IsDirty ? accent : textSecondary),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
+                    Foreground = new SolidColorBrush(textSecondary),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                var closeBtn = WorkbenchStyles.IconButton("close", "Close (" + AvaloniaCommandPaletteOverlay.FormatShortcutForPlatform("Ctrl+W") + ")",
+                    () => { if (weakWin.TryGetTarget(out var w) && weakTab.TryGetTarget(out var t)) w.CloseTab(t); }, currentTheme, 18, 12);
+                closeBtn.Name = "OpenEditorCloseBtn";
+                closeBtn.VerticalAlignment = VerticalAlignment.Center;
+                var lead = new Grid { Width = 18 };
+                lead.Children.Add(dirtyDot);
+                lead.Children.Add(closeBtn);
+                rowGrid.Children.Add(lead);
+                void UpdateLead(bool hovered)
+                {
+                    bool showClose = hovered || (isActive && !captured.IsDirty);
+                    closeBtn.IsVisible = showClose;
+                    dirtyDot.IsVisible = !showClose && captured.IsDirty;
+                }
+                UpdateLead(false);
                 var iconCtrl = AvaloniaExplorerTree.CreateSetiFileIconControl(captured.FileName, currentTheme, new Thickness(0, 0, 5, 0));
                 Grid.SetColumn(iconCtrl, 1);
                 rowGrid.Children.Add(iconCtrl);
@@ -4069,10 +4090,12 @@ namespace codeLess.AvaloniaApp
                     Padding = new Thickness(0),
                     Height = 22,
                     Background = isActive
-                        ? new SolidColorBrush(Color.FromArgb(40, accent.R, accent.G, accent.B))
+                        ? WorkbenchStyles.B(UiTokens.ListInactiveSelection(currentTheme, currentTheme.BgSidebar))
                         : Brushes.Transparent
                 };
                 btn.Click += (s, e) => { if (weakWin.TryGetTarget(out var w) && weakTab.TryGetTarget(out var t)) w.ActivateTab(t); };
+                btn.PointerEntered += (s, e) => UpdateLead(true);
+                btn.PointerExited += (s, e) => UpdateLead(false);
                 openEditorsStack.Children.Add(btn);
             }
         }
@@ -4308,10 +4331,24 @@ namespace codeLess.AvaloniaApp
             ApplyStatusMessage(msg);
         }
 
+        /// <summary>Output panel cap: beyond this the oldest lines are dropped (long installs / task logs grew the
+        /// TextBox, and every append copied and re-laid-out the whole text).</summary>
+        public const int OutputPanelMaxChars = 256 * 1024;
+
         public void AppendOutputLog(string line)
         {
             if (outputStreamBox == null) return;
-            outputStreamBox.Text += (line ?? "") + "\n";
+            outputStreamBox.Text = AppendCappedLog(outputStreamBox.Text, line, OutputPanelMaxChars);
+        }
+
+        /// <summary>Appends a line; past <paramref name="maxChars"/> trims to three quarters of it at a line start.</summary>
+        public static string AppendCappedLog(string text, string line, int maxChars)
+        {
+            string next = (text ?? "") + (line ?? "") + "\n";
+            if (next.Length <= maxChars) return next;
+            int cut = next.Length - maxChars * 3 / 4;
+            int nl = next.IndexOf('\n', cut);
+            return nl >= 0 && nl + 1 < next.Length ? next.Substring(nl + 1) : next.Substring(cut);
         }
     }
 }

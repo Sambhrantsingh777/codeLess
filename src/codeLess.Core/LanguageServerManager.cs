@@ -293,6 +293,7 @@ namespace codeLess.Studio
         private readonly HashSet<string> hintedLanguages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private Timer debounceTimer;
         private bool disposed;
+        private readonly Dictionary<string, Timer> idleTimers = new Dictionary<string, Timer>(StringComparer.Ordinal);
 
         public string WorkspaceRoot { get; private set; }
         public int ChangeDebounceMs = 150;
@@ -303,6 +304,12 @@ namespace codeLess.Studio
         public int InitializeTimeoutMs = 60000;
         /// <summary>Base backoff before restarting a crashed server (doubles per crash).</summary>
         public int RestartBackoffMs = 1000;
+        /// <summary>
+        /// A server started for files outside the workspace folder (one per project folder) is stopped this long after
+        /// its last document closes (0 or less: never). Servers of the workspace folder itself keep running, as in
+        /// VS Code (workspace symbols, references), until the workspace changes.
+        /// </summary>
+        public int IdleShutdownMs = 60000;
         public string ClientVersion = "3.2";
 
         /// <summary>Current user overrides (called whenever a server is resolved).</summary>
@@ -400,6 +407,7 @@ namespace codeLess.Studio
             ShutdownAll(1500);
             disposed = true;
             if (debounceTimer != null) { try { debounceTimer.Dispose(); } catch { } }
+            CancelAllIdleShutdowns();
             lock (watchLock) { if (watchTimer != null) { try { watchTimer.Dispose(); } catch { } watchTimer = null; } }
         }
 
@@ -540,12 +548,85 @@ namespace codeLess.Studio
                         inst.Endpoint.SendNotification("textDocument/didClose", LspJson.Obj("textDocument", LspJson.Obj("uri", doc.Uri)));
                     doc.SentText = null;
                 });
+                MaybeScheduleIdleShutdown(inst);
             }
             LspSymbolsStore.Clear(path);
             if (LspDiagnosticsStore.Count(path) > 0)
             {
                 LspDiagnosticsStore.Clear(path);
                 RaiseDiagnosticsChanged(path);
+            }
+        }
+
+        // ---------------------------------------------------------------- idle shutdown (out-of-workspace servers)
+
+        private bool IsWorkspaceInstance(LanguageServerInstance inst)
+        {
+            string ws = WorkspaceRoot;
+            return !string.IsNullOrEmpty(ws) && inst.Root != null &&
+                   string.Equals(LspText.PathKey(Path.GetFullPath(ws)), LspText.PathKey(inst.Root), StringComparison.Ordinal);
+        }
+
+        private bool HasDocumentsLocked(LanguageServerInstance inst)
+        {
+            foreach (LspOpenDocument d in documents.Values)
+                if (object.ReferenceEquals(d.Instance, inst)) return true;
+            return false;
+        }
+
+        private void MaybeScheduleIdleShutdown(LanguageServerInstance inst)
+        {
+            int delay = IdleShutdownMs;
+            if (disposed || delay <= 0 || inst == null || inst.Key == null || IsWorkspaceInstance(inst)) return;
+            lock (sync)
+            {
+                LanguageServerInstance current;
+                if (!instances.TryGetValue(inst.Key, out current) || !object.ReferenceEquals(current, inst)) return;
+                if (HasDocumentsLocked(inst)) return;
+                CancelIdleShutdownLocked(inst.Key);
+                string key = inst.Key;
+                Timer timer = null;
+                timer = new Timer(delegate { Post(delegate { IdleShutdownElapsed(key, inst, timer); }); }, null, Timeout.Infinite, Timeout.Infinite);
+                idleTimers[key] = timer;
+                timer.Change(delay, Timeout.Infinite);
+            }
+        }
+
+        private void IdleShutdownElapsed(string key, LanguageServerInstance inst, Timer timer)
+        {
+            lock (sync)
+            {
+                Timer registered;
+                if (!idleTimers.TryGetValue(key, out registered) || !object.ReferenceEquals(registered, timer)) return; // re-armed or cancelled
+                idleTimers.Remove(key);
+                try { timer.Dispose(); } catch { }
+                LanguageServerInstance current;
+                if (!instances.TryGetValue(key, out current) || !object.ReferenceEquals(current, inst) || HasDocumentsLocked(inst)) return;
+                instances.Remove(key);
+            }
+            List<LanguageServerInstance> stopped = new List<LanguageServerInstance>();
+            stopped.Add(inst);
+            ClearDiagnosticsFor(stopped);
+            Task.Factory.StartNew(delegate { StopInstance(inst, 1500); }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            RaiseStatusChanged();
+        }
+
+        private void CancelIdleShutdownLocked(string key)
+        {
+            Timer t;
+            if (key != null && idleTimers.TryGetValue(key, out t))
+            {
+                idleTimers.Remove(key);
+                try { t.Dispose(); } catch { }
+            }
+        }
+
+        private void CancelAllIdleShutdowns()
+        {
+            lock (sync)
+            {
+                foreach (Timer t in idleTimers.Values) { try { t.Dispose(); } catch { } }
+                idleTimers.Clear();
             }
         }
 
@@ -593,6 +674,7 @@ namespace codeLess.Studio
                 }
                 doc.Instance = inst;
                 doc.SentText = null;
+                CancelIdleShutdownLocked(instKey);
             }
             if (created)
             {

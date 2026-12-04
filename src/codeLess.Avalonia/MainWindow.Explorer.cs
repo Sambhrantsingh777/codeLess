@@ -892,8 +892,9 @@ namespace codeLess.AvaloniaApp
             {
                 Content = confirmLabel ?? "OK",
                 Padding = new Avalonia.Thickness(16, 5),
-                Background = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(currentTheme.AccentPrimary)),
-                Foreground = Brushes.White
+                Classes = { "primary" },
+                Background = WorkbenchStyles.B(UiTokens.AccentFill(currentTheme)),
+                Foreground = WorkbenchStyles.B(UiTokens.OnAccent(currentTheme))
             };
             var no = new Button { Content = "Cancel", Padding = new Avalonia.Thickness(14, 5) };
             yes.Click += (s, e) => { ModalHost.CloseModal(); onConfirm?.Invoke(); };
