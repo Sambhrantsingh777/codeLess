@@ -1,3 +1,27 @@
+# codeLess v3.4.2
+
+A reliability release: dropped keystrokes on macOS, memory growth in long sessions, the automatic update check, and readability of accent colours.
+
+> **macOS and Linux users on 3.4.0 / 3.4.1:** the automatic update check did not run in those versions (see below), so install 3.4.2 manually once (codeLess → Check for Updates… on macOS, Help → Check for Updates… on Linux, or download it); later updates are found automatically again.
+
+## Fixed
+
+- **Letters not typed on macOS**: with an input method attached (editor, terminal), macOS delivers plain letters as text without a key-down event, so the flag that swallows the Option symbol after a handled shortcut (`⌥Z` → `Ω`) was never cleared when a shortcut produced no symbol, and it ate the next letter typed: after `⌥Z` / find toggles in the editor, and after `Ctrl+C`, `Ctrl+L`, `Ctrl+D`… in the terminal. The suppression is now scoped to the keystroke that armed it (`TextInputSuppression`). A composition interrupted by a focus change no longer leaves `Enter` / `Backspace` / arrows unresponsive.
+- **Automatic update check (macOS / Linux)**: since the multi-window rework the main window was shown before the app subscribed to its `Opened` event, so the startup update check (and its periodic re-check) never ran. Startup hooks now run whether or not the window is already open (`App.WhenOpened`).
+- **Memory growth in long sessions**:
+  - Language servers started for files outside the workspace folder now stop 60 s after their last file closes (previously they ran until exit, 150–600 MB each).
+  - Staged agent turn history is capped at 50 turns and settled change sets at 20 (each turn copied all staged file contents).
+  - The Markdown preview reuses decoded images through a bounded cache and decodes wide images at preview size instead of decoding every image again after each edit.
+  - The Output panel is capped at 256 KB; the per-file undo budget drops from 160 MB to 64 MB.
+- **Accent colour contrast**: primary buttons, badges and Accept actions now meet WCAG AA (4.5:1) in every built-in theme — white text on Sublime Mariana's teal was 2.4:1 and 3.2–4.3:1 on several blue accents. Hand-made accent buttons (Save, OK, Run in Terminal, Download and Install, Generate Diff…) follow the theme instead of fixed colours.
+- **Chat composer**: the Build / Plan selector now shows the active mode.
+- **Open Editors**: rows have a real close button (on hover and on the active row, a dot for unsaved files) instead of a "✕" glyph that opened the file when clicked.
+
+## Polish
+
+- macOS shortcut symbols (`⇧⌘P`, `⌘K ⌘O`, `⌥Z`) in tooltips, the Welcome page, context menus and Settings, matching the menus.
+- Plainer Welcome page and About text; the theme walkthrough shows the real number of built-in themes.
+
 # codeLess v3.4.1
 
 A visual polish, editor selection parity, and cross-platform CI reliability release.
