@@ -72,6 +72,12 @@ namespace codeLess.Avalonia.Tests
         {
             var harness = new LlmHarnessAndAgentEngine(null);
             harness.MaxAgentIterations = 10;
+            // A private, unchanging folder: the doom-loop check needs three identical tool outputs, and listing the shared
+            // temp root changed between calls while parallel tests created files there (Linux release-build flake).
+            string ws = Path.Combine(Path.GetTempPath(), "codeLess_DoomLoop_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(ws);
+            File.WriteAllText(Path.Combine(ws, "a.txt"), "a");
+            string wsJson = ws.Replace("\\", "\\\\");
             
             int listDirCallsFromModel = 0;
             int listDirExecutionsSeen = 0;
@@ -92,7 +98,7 @@ namespace codeLess.Avalonia.Tests
                 }
 
                 listDirCallsFromModel++;
-                if (listDirCallsFromModel <= 4) return Task.FromResult("<tool_call>{\"tool\": \"list_dir\", \"args\": {\"path\": \"/tmp\"}}</tool_call>");
+                if (listDirCallsFromModel <= 4) return Task.FromResult("<tool_call>{\"tool\": \"list_dir\", \"args\": {\"path\": \"" + wsJson + "\"}}</tool_call>");
                 return Task.FromResult("Done");
             };
 
@@ -106,11 +112,11 @@ namespace codeLess.Avalonia.Tests
                 return true; 
             };
 
-            var buf = new EditorTabBuffer { FilePath = "/tmp/test_" + Guid.NewGuid().ToString() + ".cs" };
+            var buf = new EditorTabBuffer { FilePath = Path.Combine(ws, "test_" + Guid.NewGuid().ToString() + ".cs") };
             var method = harness.GetType().GetMethod("RunAutonomousAgentLoopCoreAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             
             // Test Denied
-            var resultDenied = await (Task<AgentExecutionTurnResult>)method.Invoke(harness, new object[] { "test", "instruction", null, null, buf, "/tmp", new List<string>(), new List<string>(), "build", new Dictionary<string, string>() });
+            var resultDenied = await (Task<AgentExecutionTurnResult>)method.Invoke(harness, new object[] { "test", "instruction", null, null, buf, ws, new List<string>(), new List<string>(), "build", new Dictionary<string, string>() });
             Assert.True(approvalRequested);
             Assert.True(sawDenialMessage, "Model should receive a denial message");
             Assert.Equal(3, listDirExecutionsSeen); // 1, 2, 3 executed, 4 denied
@@ -122,10 +128,11 @@ namespace codeLess.Avalonia.Tests
             allowDoomLoop = true;
             sawDenialMessage = false;
             
-            var resultGranted = await (Task<AgentExecutionTurnResult>)method.Invoke(harness, new object[] { "test", "instruction", null, null, buf, "/tmp", new List<string>(), new List<string>(), "build", new Dictionary<string, string>() });
+            var resultGranted = await (Task<AgentExecutionTurnResult>)method.Invoke(harness, new object[] { "test", "instruction", null, null, buf, ws, new List<string>(), new List<string>(), "build", new Dictionary<string, string>() });
             Assert.True(approvalRequested);
             Assert.False(sawDenialMessage, "Should not see denial message when granted");
             Assert.Equal(4, listDirExecutionsSeen); // 1, 2, 3, 4 executed
+            try { Directory.Delete(ws, true); } catch { }
         }
     }
 
