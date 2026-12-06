@@ -886,6 +886,7 @@ namespace codeLess.Studio
                     lock (gate) { if (output.Length < 65536) output.Append(e.Data).Append('\n'); }
                 };
                 p.ErrorDataReceived += delegate (object s, DataReceivedEventArgs e) { };
+                Stopwatch clock = Stopwatch.StartNew();
                 p.Start();
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
@@ -894,7 +895,11 @@ namespace codeLess.Studio
                     LanguageServerManager.KillProcessTree(p);
                     return null;
                 }
-                eof.WaitOne(1000); // bounded: a grandchild holding the pipe open must not hang the probe
+                // The process has exited, but its last stdout lines may still be in flight (slow machines, a large stderr
+                // being drained alongside). Wait for EOF with the rest of the budget, bounded so a grandchild holding the
+                // pipe open cannot hang the probe.
+                long left = Math.Max(100, timeoutMs) - clock.ElapsedMilliseconds;
+                eof.WaitOne((int)Math.Max(1000, Math.Min(5000, left)));
                 lock (gate) { return output.ToString(); }
             }
             catch { if (p != null) LanguageServerManager.KillProcessTree(p); return null; }
