@@ -433,6 +433,13 @@ namespace codeLess.Studio
                             int cp;
                             if (!int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out cp) || cp > 0x10FFFF)
                                 throw new NotSupportedException("bad \\x{");
+                            if (cp > 0xFFFF && inClass && sb.Length > 0 && sb[sb.Length - 1] == '-' && !(sb.Length > 1 && sb[sb.Length - 2] == '\\'))
+                            {
+                                // astral end of a range (" -\x{10FFFF}"): up to the end of the BMP, which includes both
+                                // surrogate halves (appending the surrogate block here made " -\uD800-\uDFFF")
+                                sb.Append("\\uFFFF");
+                                continue;
+                            }
                             if (cp > 0xFFFF && inClass)
                             {
                                 // .NET classes hold UTF-16 units: approximate astral chars / ranges by the surrogate block
@@ -515,6 +522,14 @@ namespace codeLess.Studio
                 string name = prop;
                 string longCat = LongCategory(name);
                 if (longCat != null) name = longCat;
+                if (name == "Cs")
+                {
+                    // Oniguruma matches code points, so \p{Surrogate} only ever sees unpaired surrogates (never in valid
+                    // text); .NET sees UTF-16 units and matched both halves of every emoji, so grammars that flag
+                    // surrogates as illegal (YAML) painted emoji in strings red. Never match / always match instead.
+                    if (inClass) return neg ? "\\s\\S" : "\\uFFFF";
+                    return neg ? "[\\s\\S]" : "(?!)";
+                }
                 else if (name.Length > 2 && !name.StartsWith("Is", StringComparison.Ordinal) && char.IsUpper(name[0]) && name.ToLowerInvariant() != name && !IsCategory(name))
                     name = "Is" + name;
                 return (neg ? "\\P{" : "\\p{") + name + "}";

@@ -114,19 +114,24 @@ namespace codeLess.Studio
         {
             if (checkedPython312) return cachedPython312Exe;
             checkedPython312 = true;
-            string[] candidates = new string[] { "python3", "python" };
+            // The newest interpreter wins: checking 3.13 / 3.14 syntax (PEP 758 "except A, B:", t-strings...) with
+            // whichever python3 comes first on PATH reported valid code as a syntax error.
+            string[] candidates = new string[] { "python3.15", "python3.14", "python3.13", "python3.12", "python3", "python" };
+            string best = null;
+            int bestMinor = -1;
             for (int i = 0; i < candidates.Length; i++)
             {
                 int exitCode;
                 string output;
-                if (TryRunSyntaxCheckProcess(candidates[i], "-I -c \"import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)\"", 2000, out exitCode, out output) && exitCode == 0)
-                {
-                    cachedPython312Exe = candidates[i];
-                    return cachedPython312Exe;
-                }
+                if (!TryRunSyntaxCheckProcess(candidates[i], "-I -c \"import sys; print(sys.version_info[0], sys.version_info[1])\"", 2000, out exitCode, out output) || exitCode != 0)
+                    continue;
+                string[] parts = (output ?? "").Trim().Split(' ');
+                int major, minor;
+                if (parts.Length < 2 || !int.TryParse(parts[0], out major) || !int.TryParse(parts[1].Trim(), out minor)) continue;
+                if (major == 3 && minor >= 12 && minor > bestMinor) { best = candidates[i]; bestMinor = minor; }
             }
-            cachedPython312Exe = null;
-            return null;
+            cachedPython312Exe = best;
+            return best;
         }
 
         public static bool VerifyPythonSyntax(string content, out string errorSummary, bool allowExternalProcess = true)
@@ -173,31 +178,53 @@ namespace codeLess.Studio
             if (!VerifyBracketsWithProfile(".tsx", content, out errorSummary))
                 return false;
 
-            if (allowExternalProcess && !(content ?? "").Contains("export ") && !(content ?? "").Contains("import "))
+            if (allowExternalProcess)
             {
-                string tempJs = Path.Combine(Path.GetTempPath(), "codeless_syntax_" + Guid.NewGuid().ToString("N") + ".js");
-                try
-                {
-                    File.WriteAllText(tempJs, content ?? "", new UTF8Encoding(false));
-                    int exitCode;
-                    string output;
-                    if (TryRunSyntaxCheckProcess("node", "--check \"" + tempJs + "\"", 3000, out exitCode, out output))
-                    {
-                        if (exitCode != 0 || output.IndexOf("SyntaxError", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            errorSummary = string.IsNullOrWhiteSpace(output) ? "JavaScript SyntaxError" : output.Replace("\r", " ").Replace("\n", " ").Trim();
-                            return false;
-                        }
-                    }
-                }
-                catch { }
-                finally
-                {
-                    try { if (File.Exists(tempJs)) File.Delete(tempJs); } catch { }
-                }
+                // A .js file may be CommonJS or an ES module (and may contain JSX): it is only reported when node rejects
+                // it both ways, and never for JSX, which node cannot parse at all. (Checking every file as CommonJS
+                // reported valid ES modules and React components as syntax errors and blocked the agent's edits.)
+                string cjsError, esmError;
+                bool cjsOk = NodeCheckPasses(content, ".cjs", out cjsError);
+                if (cjsOk) return true;
+                bool esmOk = NodeCheckPasses(content, ".mjs", out esmError);
+                if (esmOk) return true;
+                if (cjsError == null || esmError == null) return true; // node unavailable / timed out: not a verdict
+                if (LooksLikeJsxError(cjsError) || LooksLikeJsxError(esmError)) return true;
+                errorSummary = string.IsNullOrWhiteSpace(esmError) ? "JavaScript SyntaxError" : esmError;
+                return false;
             }
 
             return true;
+        }
+
+        /// <summary>node --check on a temp copy with the given extension; error is null when node could not give a verdict.</summary>
+        private static bool NodeCheckPasses(string content, string ext, out string error)
+        {
+            error = null;
+            string tempJs = Path.Combine(Path.GetTempPath(), "codeless_syntax_" + Guid.NewGuid().ToString("N") + ext);
+            try
+            {
+                File.WriteAllText(tempJs, content ?? "", new UTF8Encoding(false));
+                int exitCode;
+                string output;
+                if (!TryRunSyntaxCheckProcess("node", "--check \"" + tempJs + "\"", 3000, out exitCode, out output)) return false;
+                if (exitCode == 0 && output.IndexOf("SyntaxError", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                // A failure with no readable output is not a verdict (e.g. stderr not drained under load): without node's
+                // message the JSX check below cannot run, and a valid component would be reported as broken.
+                if (string.IsNullOrWhiteSpace(output)) return false;
+                error = output.Replace("\r", " ").Replace("\n", " ").Trim();
+                return false;
+            }
+            catch { return false; }
+            finally
+            {
+                try { if (File.Exists(tempJs)) File.Delete(tempJs); } catch { }
+            }
+        }
+
+        private static bool LooksLikeJsxError(string nodeError)
+        {
+            return nodeError != null && nodeError.IndexOf("Unexpected token '<'", StringComparison.Ordinal) >= 0;
         }
 
         private static bool TryRunSyntaxCheckProcess(string exeName, string args, int timeoutMs, out int exitCode, out string output)
@@ -226,9 +253,9 @@ namespace codeLess.Studio
                         LanguageServerManager.KillProcessTree(p);
                         return false;
                     }
-                    Task.WaitAll(new Task[] { outTask, errTask }, 1000);
-                    string stdout = outTask.IsCompleted ? outTask.Result : "";
-                    string stderr = errTask.IsCompleted ? errTask.Result : "";
+                    if (!Task.WaitAll(new Task[] { outTask, errTask }, 5000)) return false; // output unread: no verdict
+                    string stdout = outTask.Result;
+                    string stderr = errTask.Result;
                     exitCode = p.ExitCode;
                     output = (stdout + "\n" + stderr).Trim();
                     return true;

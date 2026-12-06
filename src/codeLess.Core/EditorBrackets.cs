@@ -29,6 +29,9 @@ namespace codeLess.Studio
         public bool RegexLiterals;      // JS/TS /pattern/flags
         public bool JsxMode;            // JSX/TSX text apostrophes and prose parens
         public bool ShellMode;          // POSIX shell / bash / zsh case pattern) and heredocs
+        public bool RubyMode;           // Ruby: %r{..} / %w(..) literals, "#{" is never a comment, ?' char literals, <<~ID heredocs
+        public bool PhpHeredocs;        // PHP <<<ID / <<<'ID' heredocs and nowdocs
+        public bool MultiLineStrings;   // "..." / '...' may continue on the next line (Ruby)
         public bool MarkupText;         // HTML/XML: track <!-- --> comments, ignore prose brackets
         public bool IndentBased;        // Python / YAML / CoffeeScript: sticky scroll by indentation
         public bool Markdown;
@@ -70,6 +73,9 @@ namespace codeLess.Studio
                 case ".java": case ".scala": case ".dart": case ".php": case ".groovy": case ".gradle": case ".proto": case ".hlsl": case ".glsl":
                 case ".jsonc": case ".json5":
                     p.LineComment = "//"; p.BlockStart = "/*"; p.BlockEnd = "*/"; p.SingleQuoteIsChar = ext != ".php" && ext != ".dart" && ext != ".jsonc" && ext != ".json5";
+                    // Java 15+ / Scala / Groovy / Dart multi-line text blocks (triple double quotes)
+                    p.TripleQuotes = ext == ".java" || ext == ".scala" || ext == ".groovy" || ext == ".gradle" || ext == ".dart";
+                    p.PhpHeredocs = ext == ".php";
                     break;
                 case ".kt": case ".kts": case ".swift":
                     p.LineComment = "//"; p.BlockStart = "/*"; p.BlockEnd = "*/"; p.NestedBlockComments = true; p.SingleQuoteIsChar = true; p.TripleQuotes = true;
@@ -79,6 +85,7 @@ namespace codeLess.Studio
                     break;
                 case ".rs":
                     p.LineComment = "//"; p.BlockStart = "/*"; p.BlockEnd = "*/"; p.NestedBlockComments = true; p.SingleQuoteIsChar = true; p.RustLifetimes = true;
+                    p.MultiLineStrings = true; // "..." literals may contain newlines
                     break;
                 case ".json":
                     p.LineComment = "//"; p.BlockStart = "/*"; p.BlockEnd = "*/"; p.SingleQuote = false;
@@ -86,8 +93,9 @@ namespace codeLess.Studio
                 case ".py": case ".pyw": case ".pyi":
                     p.LineComment = "#"; p.TripleQuotes = true; p.IndentBased = true; p.InterpolatedStrings = true;
                     break;
-                case ".rb": case ".rake": case ".gemspec":
-                    p.LineComment = "#";
+                case ".rb": case ".rake": case ".gemspec": case ".ru":
+                    p.LineComment = "#"; p.BlockStart = "=begin"; p.BlockEnd = "=end";
+                    p.RubyMode = true; p.RegexLiterals = true; p.MultiLineStrings = true;
                     break;
                 case ".sh": case ".bash": case ".zsh": case ".ksh": case ".fish": case ".ps1": case ".psm1":
                     p.LineComment = "#"; p.HashCommentNeedsSpace = true;
@@ -99,6 +107,7 @@ namespace codeLess.Studio
                     break;
                 case ".toml": case ".ini": case ".cfg": case ".conf": case ".properties": case ".env":
                     p.LineComment = "#"; p.LineComment2 = ";"; p.HashCommentNeedsSpace = true;
+                    p.TripleQuotes = ext == ".toml"; // TOML multi-line basic / literal strings
                     break;
                 case ".coffee":
                     p.LineComment = "#"; p.TripleQuotes = true; p.IndentBased = true;
@@ -367,7 +376,7 @@ namespace codeLess.Studio
             {
                 ctxAtStop = ContextString;
                 data = BracketLineData.Empty;
-                if (string.Equals(s.Trim(), start.HeredocEnd, StringComparison.Ordinal))
+                if (IsHeredocEndLine(s, start.HeredocEnd))
                     return new BracketLexState(start.Mode, start.Quote, start.CommentDepth, start.Stack, start.Preproc, null);
                 return start;
             }
@@ -421,7 +430,7 @@ namespace codeLess.Studio
                 if (mode == BracketLexState.ModeBlockComment)
                 {
                     if (p.NestedBlockComments && At(s, i, p.BlockStart)) { cdepth++; i += p.BlockStart.Length; continue; }
-                    if (At(s, i, p.BlockEnd))
+                    if (At(s, i, p.BlockEnd) && (!p.RubyMode || i == 0))
                     {
                         i += p.BlockEnd.Length;
                         if (p.NestedBlockComments && cdepth > 1) { cdepth--; continue; }
@@ -487,6 +496,16 @@ namespace codeLess.Studio
                     i++;
                     continue;
                 }
+                if (mode == BracketLexState.ModeTriple && quote == 'r' && p.RustLifetimes)
+                {
+                    int endAt = FindRustRawEnd(s, i, n, cdepth);
+                    if (endAt < 0) { i = n; continue; }
+                    mode = BracketLexState.ModeCode;
+                    quote = '\0';
+                    cdepth = 0;
+                    i = endAt;
+                    continue;
+                }
                 if (mode == BracketLexState.ModeTriple)
                 {
                     if (c == '\\' && (!p.CSharpVerbatim || quote != '"')) { i += 2; continue; }
@@ -545,14 +564,30 @@ namespace codeLess.Studio
                 }
 
                 // ---- code
-                if (p.BlockStart != null && At(s, i, p.BlockStart))
+                if (p.RubyMode)
+                {
+                    int rubyNext = ScanRubyCodeConstruct(s, i, n, ref heredocEnd);
+                    if (rubyNext > i)
+                    {
+                        if (stopCol >= 0 && rubyNext > stopCol) { ctxAtStop = ContextString; data = BracketLineData.Empty; return start; }
+                        i = rubyNext;
+                        continue;
+                    }
+                }
+                if (p.PhpHeredocs && c == '<' && At(s, i, "<<<"))
+                {
+                    int phpNext;
+                    string phpEnd = TryParsePhpHeredoc(s, i + 3, n, out phpNext);
+                    if (phpEnd != null) { heredocEnd = phpEnd; i = phpNext; continue; }
+                }
+                if (p.BlockStart != null && At(s, i, p.BlockStart) && (!p.RubyMode || i == 0))
                 {
                     mode = BracketLexState.ModeBlockComment;
                     cdepth = 1;
                     i += p.BlockStart.Length;
                     continue;
                 }
-                if (p.LineComment != null && At(s, i, p.LineComment))
+                if (p.LineComment != null && At(s, i, p.LineComment) && !(p.RubyMode && i + 1 < n && s[i + 1] == '{'))
                 {
                     bool urlDoubleSlash = p.LineComment == "//" && i > 0 && s[i - 1] == ':';
                     if (!urlDoubleSlash && !(p.HashCommentNeedsSpace && p.LineComment == "#" && i > 0 && !char.IsWhiteSpace(s[i - 1])))
@@ -609,27 +644,27 @@ namespace codeLess.Studio
                     i += 3;
                     continue;
                 }
-                if (p.RustLifetimes && c == 'r' && (i == 0 || (!char.IsLetterOrDigit(s[i - 1]) && s[i - 1] != '_')))
+                if (p.RustLifetimes && c == 'r' && (i == 0 || (!char.IsLetterOrDigit(s[i - 1]) && s[i - 1] != '_') ||
+                                                    (s[i - 1] == 'b' && (i == 1 || (!char.IsLetterOrDigit(s[i - 2]) && s[i - 2] != '_')))))
                 {
+                    // raw strings r"..", r#".."#, br#".."#: no escapes; may span lines (ModeTriple with quote 'r', cdepth = hashes)
                     int hashes = 0;
                     int k = i + 1;
                     while (k < n && s[k] == '#') { hashes++; k++; }
-                    if (k < n && s[k] == '"' && hashes > 0)
+                    if (k < n && s[k] == '"')
                     {
-                        k++;
-                        while (k < n)
+                        int endAt = FindRustRawEnd(s, k + 1, n, hashes);
+                        if (endAt < 0)
                         {
-                            if (s[k] == '"')
-                            {
-                                int h2 = 0;
-                                int m = k + 1;
-                                while (m < n && h2 < hashes && s[m] == '#') { h2++; m++; }
-                                if (h2 == hashes) { k = m; break; }
-                            }
-                            k++;
+                            if (stopCol >= 0 && stopCol > i) { ctxAtStop = ContextString; data = BracketLineData.Empty; return start; }
+                            mode = BracketLexState.ModeTriple;
+                            quote = 'r';
+                            cdepth = hashes;
+                            i = n;
+                            continue;
                         }
-                        if (stopCol >= 0 && k > stopCol) { ctxAtStop = ContextString; data = BracketLineData.Empty; return start; }
-                        i = k;
+                        if (stopCol >= 0 && endAt > stopCol) { ctxAtStop = ContextString; data = BracketLineData.Empty; return start; }
+                        i = endAt;
                         continue;
                     }
                 }
@@ -741,7 +776,7 @@ namespace codeLess.Studio
             bool lineContinued = i > n;
             if (mode == BracketLexState.ModeString && quote != '`')
             {
-                if (!lineContinued && !(p.InterpolatedStrings && interpDepth > 0))
+                if (!lineContinued && !(p.InterpolatedStrings && interpDepth > 0) && !p.MultiLineStrings)
                 {
                     mode = BracketLexState.ModeCode;
                     quote = '\0';
@@ -768,6 +803,20 @@ namespace codeLess.Studio
             return false;
         }
 
+        /// <summary>Index after the closing quote of a Rust raw string ('"' followed by <paramref name="hashes"/> '#'), or -1.</summary>
+        private static int FindRustRawEnd(string s, int from, int n, int hashes)
+        {
+            for (int k = from; k < n; k++)
+            {
+                if (s[k] != '"') continue;
+                int h = 0;
+                int m = k + 1;
+                while (m < n && h < hashes && s[m] == '#') { h++; m++; }
+                if (h == hashes) return m;
+            }
+            return -1;
+        }
+
         private static bool AtQuotes(string s, int idx, int n, char quote, int count)
         {
             if (idx + count > n) return false;
@@ -789,6 +838,116 @@ namespace codeLess.Studio
             if (word == "if" || word == "ifdef" || word == "ifndef" || word == "elif" || word == "else" || word == "endif")
                 return word;
             return null;
+        }
+
+        /// <summary>Heredoc terminator: the delimiter alone on a line; PHP ("\u0001" prefix) also allows ";" "," ")" after it.</summary>
+        private static bool IsHeredocEndLine(string line, string heredocEnd)
+        {
+            string t = (line ?? "").Trim();
+            if (heredocEnd.Length > 0 && heredocEnd[0] == '\u0001')
+            {
+                string id = heredocEnd.Substring(1);
+                if (!t.StartsWith(id, StringComparison.Ordinal)) return false;
+                return t.Length == id.Length || !(char.IsLetterOrDigit(t[id.Length]) || t[id.Length] == '_');
+            }
+            return string.Equals(t, heredocEnd, StringComparison.Ordinal);
+        }
+
+        /// <summary>PHP heredoc / nowdoc after "&lt;&lt;&lt;": optional spaces, optional quote, identifier.</summary>
+        private static string TryParsePhpHeredoc(string s, int idx, int n, out int nextIdx)
+        {
+            nextIdx = idx;
+            int i = idx;
+            while (i < n && (s[i] == ' ' || s[i] == '\t')) i++;
+            char q = '\0';
+            if (i < n && (s[i] == '\'' || s[i] == '"')) { q = s[i]; i++; }
+            int st = i;
+            if (i >= n || !(char.IsLetter(s[i]) || s[i] == '_')) return null;
+            while (i < n && (char.IsLetterOrDigit(s[i]) || s[i] == '_')) i++;
+            string id = s.Substring(st, i - st);
+            if (q != '\0') { if (i >= n || s[i] != q) return null; i++; }
+            nextIdx = i;
+            return "\u0001" + id;
+        }
+
+        /// <summary>
+        /// Ruby constructs that must not be read as brackets / strings / comments (code mode, at <paramref name="i"/>):
+        /// %r{..} %w(..) %q[..] percent literals (nested delimiters), ?' / ?" character literals and &lt;&lt;~ID heredocs.
+        /// Returns the index after the construct, or <paramref name="i"/> when there is none.
+        /// </summary>
+        private static int ScanRubyCodeConstruct(string s, int i, int n, ref string heredocEnd)
+        {
+            char c = s[i];
+            char prev = '\0';
+            for (int k = i - 1; k >= 0; k--) { if (s[k] != ' ' && s[k] != '\t') { prev = s[k]; break; } }
+            bool prevIsWordChar = i > 0 && (char.IsLetterOrDigit(s[i - 1]) || s[i - 1] == '_');
+
+            // ?' / ?" / ?\x character literals ("x ? 'a' : 'b'" has a space after '?'; method names ending in '?' are skipped)
+            if (c == '?' && !prevIsWordChar && !(i > 0 && (s[i - 1] == ')' || s[i - 1] == ']')))
+            {
+                if (i + 1 < n && (s[i + 1] == '\'' || s[i + 1] == '"') && (i + 2 >= n || s[i + 2] != s[i + 1])) return i + 2;
+                if (i + 2 < n && s[i + 1] == '\\') return i + 3;
+            }
+
+            // heredocs: <<~ID, <<-ID, <<~'ID', <<"ID", <<ID (uppercase)
+            if (c == '<' && i + 2 < n && s[i + 1] == '<' && (i == 0 || s[i - 1] != '<'))
+            {
+                int k = i + 2;
+                bool squiggly = k < n && (s[k] == '~' || s[k] == '-');
+                if (squiggly) k++;
+                char q = '\0';
+                if (k < n && (s[k] == '\'' || s[k] == '"' || s[k] == '`')) { q = s[k]; k++; }
+                int st = k;
+                if (k < n && (char.IsLetter(s[k]) || s[k] == '_'))
+                {
+                    while (k < n && (char.IsLetterOrDigit(s[k]) || s[k] == '_')) k++;
+                    string id = s.Substring(st, k - st);
+                    bool closedQuote = q == '\0' || (k < n && s[k] == q);
+                    bool plausible = squiggly || q != '\0' || (char.IsUpper(id[0]) && !prevIsWordChar && prev != ')' && prev != ']');
+                    if (closedQuote && plausible)
+                    {
+                        if (q != '\0') k++;
+                        heredocEnd = id;
+                        return k;
+                    }
+                }
+            }
+
+            // percent literals
+            if (c == '%' && i + 1 < n)
+            {
+                int k = i + 1;
+                char type = s[k];
+                bool hasType = "qQwWiIrsx".IndexOf(type) >= 0 && k + 1 < n && !char.IsLetterOrDigit(s[k + 1]) && s[k + 1] != ' ' && s[k + 1] != '_';
+                if (hasType) k++;
+                if (k >= n) return i;
+                char open = s[k];
+                if (char.IsLetterOrDigit(open) || open == ' ' || open == '\t' || open == '=') return i;
+                if (!hasType)
+                {
+                    // bare %(...) / %[...] / %{...}: only where an expression starts (not "a % (b)")
+                    if ("([{<".IndexOf(open) < 0) return i;
+                    if (!(prev == '\0' || "=(,[{|&?:;!".IndexOf(prev) >= 0)) return i;
+                }
+                else if (prevIsWordChar || prev == ')' || prev == ']') return i;
+                char close = open == '(' ? ')' : open == '[' ? ']' : open == '{' ? '}' : open == '<' ? '>' : open;
+                int depth = 1;
+                for (int m = k + 1; m < n; m++)
+                {
+                    char ch = s[m];
+                    if (ch == '\\') { m++; continue; }
+                    if (open != close && ch == open) { depth++; continue; }
+                    if (ch == close && --depth == 0)
+                    {
+                        int end = m + 1;
+                        if (type == 'r' && hasType) while (end < n && char.IsLetter(s[end])) end++;
+                        return end;
+                    }
+                }
+                // not closed on this line (multi-line %w( ... )): skip the prefix and let the delimiter pair up normally
+                return k;
+            }
+            return i;
         }
 
         private static string TryParseShellHeredoc(string s, int idx, int n, out int nextIdx)
@@ -895,7 +1054,10 @@ namespace codeLess.Studio
                     string word = s.Substring(p + 1, wEnd - (p + 1));
                     prefixOk = (word == "return" || word == "case" || word == "throw" || word == "typeof" ||
                                 word == "void" || word == "delete" || word == "in" || word == "of" ||
-                                word == "instanceof" || word == "yield" || word == "await");
+                                word == "instanceof" || word == "yield" || word == "await" ||
+                                // Ruby
+                                word == "when" || word == "if" || word == "unless" || word == "elsif" || word == "and" ||
+                                word == "or" || word == "not" || word == "while" || word == "until");
                 }
             }
             if (!prefixOk) return -1;
@@ -905,6 +1067,17 @@ namespace codeLess.Studio
             {
                 char c = s[k];
                 if (c == '\\') { k++; continue; }
+                if (c == '#' && k + 1 < n && s[k + 1] == '{')
+                {
+                    // Ruby interpolation inside a regex ("#{ x.sub(/=\z/, '') }"): its own slashes do not end the literal
+                    int depth = 0, close = -1;
+                    for (int m = k + 1; m < n; m++)
+                    {
+                        if (s[m] == '{') depth++;
+                        else if (s[m] == '}' && --depth == 0) { close = m; break; }
+                    }
+                    if (close > 0) { k = close; continue; }
+                }
                 if (c == '[') { inClass = true; continue; }
                 if (c == ']' && inClass) { inClass = false; continue; }
                 if (c == '/' && !inClass)
