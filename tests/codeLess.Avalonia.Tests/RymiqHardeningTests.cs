@@ -293,6 +293,10 @@ namespace codeLess.Avalonia.Tests
             Assert.False(RymiqEndpoints.IsTrustedServerUrl("https://savatarr.com@evil.example/", prod));
             Assert.False(RymiqEndpoints.IsTrustedServerUrl("http://localhost:3000/", prod));                  // loopback only for a loopback base
             Assert.False(RymiqEndpoints.IsTrustedServerUrl("javascript:alert(1)", prod));
+            // The default server is the API host; its sign-in and billing pages live on the web app's host.
+            Assert.Equal("https://backend-savabot.savatarr.com", RymiqEndpoints.DefaultBaseUrl);
+            Assert.True(RymiqEndpoints.IsTrustedServerUrl("https://rymiqai.savatarr.com/ide-login?request=1", RymiqEndpoints.DefaultBaseUrl));
+            Assert.True(RymiqEndpoints.IsTrustedServerUrl("https://rymiqai.savatarr.com/#ide", RymiqEndpoints.DefaultBaseUrl));
             Assert.True(RymiqEndpoints.IsTrustedServerUrl("http://localhost:3001/ide-login", "http://127.0.0.1:5050"));
             Assert.False(RymiqEndpoints.IsTrustedServerUrl("https://evil.example/", "http://127.0.0.1:5050"));
             Assert.False(RymiqEndpoints.IsTrustedServerUrl("https://example.org/", "https://example.com"));

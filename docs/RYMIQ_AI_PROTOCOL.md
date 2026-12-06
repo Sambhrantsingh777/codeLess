@@ -4,7 +4,7 @@ The public, client-facing contract between codeLess and the optional Rymiq AI se
 choice, prompts, quotas, prices and token signing all live on the server and are deliberately not described
 here; the IDE only ever sends a tier name and the user's own token.
 
-Production base: `https://rymiqai.savatarr.com`. All API paths below are under `/api/ide`.
+Production API base: `https://backend-savabot.savatarr.com` (all API paths below are under `/api/ide`). The sign-in, account and billing pages are on `https://rymiqai.savatarr.com`, whose own `/api` path serves the web app, not the API.
 
 ## 0. Principles
 

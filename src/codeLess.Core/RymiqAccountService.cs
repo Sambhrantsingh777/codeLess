@@ -214,7 +214,7 @@ namespace codeLess.Studio
         /// <summary>An AI response reported route / credits (see <see cref="RymiqAccountSnapshot.LastRouteLabel"/>).</summary>
         public event EventHandler UsageUpdated;
 
-        /// <param name="baseUrl">Server base ("https://rymiqai.savatarr.com"); null/invalid = default.</param>
+        /// <param name="baseUrl">Server base ("https://backend-savabot.savatarr.com"); null/invalid = default.</param>
         /// <param name="store">Secret store; null = <see cref="SecureTokenStore.CreateDefault"/> on first use.</param>
         public RymiqAccountService(string baseUrl, SecureTokenStore store)
         {

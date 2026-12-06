@@ -15,7 +15,7 @@ namespace codeLess.Studio
     /// </summary>
     public static class RymiqEndpoints
     {
-        public const string DefaultBaseUrl = "https://rymiqai.savatarr.com";
+        public const string DefaultBaseUrl = "https://backend-savabot.savatarr.com"; // the API host; sign-in and billing pages live on rymiqai.savatarr.com
         /// <summary>Developer override of the base URL (e.g. http://127.0.0.1:5050). Wins over the setting.</summary>
         public const string BaseUrlEnvVar = "CODELESS_RYMIQ_URL";
         public const string VendorId = "rymiq";
