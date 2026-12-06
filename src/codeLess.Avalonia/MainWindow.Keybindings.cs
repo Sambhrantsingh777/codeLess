@@ -508,9 +508,12 @@ namespace codeLess.AvaloniaApp
                     if (uErr != null) err = "Settings parse error: " + uErr;
                 }
                 string wsPath = VscodeSettingsManager.GetWorkspaceSettingsPath(workspaceRoot);
+                workspaceOverridesAutoSave = false;
                 if (!string.IsNullOrEmpty(wsPath) && System.IO.File.Exists(wsPath))
                 {
-                    string wsErr = VscodeSettingsManager.ApplySettings(System.IO.File.ReadAllText(wsPath), clone);
+                    string wsText = System.IO.File.ReadAllText(wsPath);
+                    workspaceOverridesAutoSave = wsText.IndexOf("\"files.autoSave", StringComparison.Ordinal) >= 0;
+                    string wsErr = VscodeSettingsManager.ApplySettings(wsText, clone);
                     if (wsErr != null && err == null) err = "Workspace settings parse error: " + wsErr;
                 }
                 ApplyVscodeSettings("", clone);
@@ -587,11 +590,14 @@ namespace codeLess.AvaloniaApp
                 if (targetSettings == null && !string.IsNullOrEmpty(workspaceRoot))
                 {
                     string wsPath = VscodeSettingsManager.GetWorkspaceSettingsPath(workspaceRoot);
+                    workspaceOverridesAutoSave = false;
                     if (wsPath != null && System.IO.File.Exists(wsPath))
                     {
                         try
                         {
-                            string wsErr = VscodeSettingsManager.ApplySettings(System.IO.File.ReadAllText(wsPath), target);
+                            string wsContent = System.IO.File.ReadAllText(wsPath);
+                            workspaceOverridesAutoSave = wsContent.IndexOf("\"files.autoSave", StringComparison.Ordinal) >= 0;
+                            string wsErr = VscodeSettingsManager.ApplySettings(wsContent, target);
                             if (parseError == null) parseError = wsErr;
                         }
                         catch { }

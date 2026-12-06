@@ -1048,6 +1048,7 @@ namespace codeLess.AvaloniaApp
             StopWorkspaceWatcher();
             workspaceRoot = "";
             effectiveWorkspaceSettings = null;
+            workspaceOverridesAutoSave = false;
             InitializeWorkspaceSettingsWatcher();
             LspOnWorkspaceChanged();
             workspaceFiles.Clear();
@@ -3213,7 +3214,7 @@ namespace codeLess.AvaloniaApp
             var stack = new StackPanel { Spacing = 8 };
             stack.Children.Add(new TextBlock
             {
-                Text = "codeLess v3.5.0",
+                Text = "codeLess v3.5.1",
                 FontSize = 18,
                 FontWeight = FontWeight.Bold,
                 Foreground = new SolidColorBrush(textPrimary)

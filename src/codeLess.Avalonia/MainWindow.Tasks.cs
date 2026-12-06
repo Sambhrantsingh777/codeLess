@@ -458,10 +458,16 @@ namespace codeLess.AvaloniaApp
             SaveBufferToDisk(tab);
         }
 
+        /// <summary>Set when the workspace's .vscode/settings.json sets files.autoSave / files.autoSaveDelay.</summary>
+        private bool workspaceOverridesAutoSave;
+
+        /// <summary>
+        /// The workspace snapshot only when the workspace itself sets files.autoSave (including "off"), as in VS Code.
+        /// Otherwise the live user settings: the snapshot is rebuilt only when settings files reload, so a mode changed
+        /// from the UI or palette would keep the old behaviour until then.
+        /// </summary>
         private IdePersistentSettings EffectiveAutoSaveSettings =>
-            (effectiveWorkspaceSettings != null && effectiveWorkspaceSettings.EffectiveAutoSaveMode != IdePersistentSettings.AutoSaveOff)
-                ? effectiveWorkspaceSettings
-                : settings;
+            (effectiveWorkspaceSettings != null && workspaceOverridesAutoSave) ? effectiveWorkspaceSettings : settings;
 
         /// <summary>files.autoSave = afterDelay: called on edits; saves after files.autoSaveDelay of inactivity.</summary>
         private void ScheduleAutoSave(EditorTabBuffer buf)
