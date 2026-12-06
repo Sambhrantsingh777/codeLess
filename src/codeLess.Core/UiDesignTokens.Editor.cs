@@ -95,5 +95,14 @@ namespace codeLess.Studio
         {
             return Blend(t.BgEditor, t.FgPrimary, IsLight(t) ? 0.08 : 0.12);
         }
+
+        /// <summary>
+        /// Inline suggestion (ghost text) foreground, VS Code editorGhostText.foreground: dark #FFFFFF56 (white at 34 %),
+        /// light #00000077 (black at 47 %), blended over the editor background so it stays opaque.
+        /// </summary>
+        public static Color EditorGhostTextForeground(StudioTheme t)
+        {
+            return IsLight(t) ? Blend(t.BgEditor, Color.Black, 0.47) : Blend(t.BgEditor, Color.White, 0.34);
+        }
     }
 }

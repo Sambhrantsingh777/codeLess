@@ -74,6 +74,7 @@ namespace codeLess.Core
                 case "OemOpenBrackets": return "[";
                 case "OemCloseBrackets": return "]";
                 case "OemPipe":
+                case "Oem5":
                 case "OemBackslash": return "\\";
                 case "OemSemicolon": return ";";
                 case "OemQuotes": return "'";

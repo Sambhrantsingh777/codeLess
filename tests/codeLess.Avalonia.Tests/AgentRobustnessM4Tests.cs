@@ -23,7 +23,8 @@ namespace codeLess.Avalonia.Tests
             
             var myVendor = new codeLess.Studio.ByokVendor { Id = "mock", Name = "Mock", BaseUrl = "http://localhost:9999", ApiKey = "mockkey1234", SelectedModel = "mock" };
             
-            var method = harness.GetType().GetMethod("CallByokVendorMultiTurnAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
+            var method = harness.GetType().GetMethod("CallByokVendorMultiTurnAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public,
+                null, new[] { typeof(codeLess.Studio.ByokVendor), typeof(string), typeof(List<Dictionary<string, string>>), typeof(double) }, null);
             
             var currentTurnEngineField = typeof(LlmHarnessAndAgentEngine).GetField("currentTurnEngine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
             var asyncLocal = currentTurnEngineField.GetValue(null);

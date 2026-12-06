@@ -29,6 +29,8 @@ namespace codeLess.AvaloniaApp
                         return window.FocusManager?.GetFocusedElement() is TextBox;
                     case "findwidgetvisible":
                         return window.PrimaryEditor?.IsFindBarVisible == true;
+                    case "inlinesuggestionvisible":
+                        return window.IsInlineSuggestionVisible;
                     case "suggestwidgetvisible":
                         return window.PrimaryLspBinding?.IsCompletionVisible == true;
                     case "explorerviewletfocus":

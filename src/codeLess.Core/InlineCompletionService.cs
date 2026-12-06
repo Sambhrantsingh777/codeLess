@@ -1,0 +1,742 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace codeLess.Studio
+{
+    /// <summary>What the model sees for one inline completion (snapshot taken on the UI thread).</summary>
+    public sealed class InlineCompletionContext
+    {
+        /// <summary>Text before the caret (window cut on a line boundary).</summary>
+        public string Prefix = "";
+        /// <summary>Text after the caret (window cut on a line boundary).</summary>
+        public string Suffix = "";
+        public string Language = "";
+        /// <summary>Workspace-relative path with '/' separators.</summary>
+        public string RelativePath = "";
+        public string FilePath = "";
+        public int Line;
+        public int Col;
+        /// <summary>Current line before / after the caret.</summary>
+        public string LinePrefix = "";
+        public string LineSuffix = "";
+    }
+
+    /// <summary>A suggestion to show as ghost text at (<see cref="Line"/>, <see cref="Col"/>) of <see cref="Buffer"/>.</summary>
+    public sealed class InlineCompletionResult
+    {
+        public EditorTabBuffer Buffer;
+        public string Text = "";
+        public int Line;
+        public int Col;
+        /// <summary>Request generation: show only while it equals <see cref="InlineCompletionService.Generation"/>.</summary>
+        public int Generation;
+        /// <summary>"cache", "type-through", "rymiq", "byok" or "test".</summary>
+        public string Source = "";
+
+        /// <summary>True when the caret is still where the suggestion was computed (check on the UI thread before showing).</summary>
+        public bool IsStillValidFor(EditorTabBuffer buf, InlineCompletionService service)
+        {
+            return buf != null && ReferenceEquals(buf, Buffer) && buf.CursorLine == Line && buf.CursorCol == Col &&
+                   (service == null || service.Generation == Generation) && !buf.HasSelection();
+        }
+    }
+
+    /// <summary>
+    /// Inline (ghost text) completions shared by both UIs. Call <see cref="RequestCompletion"/> on the UI thread after every
+    /// edit / caret move: it snapshots the context, cancels the previous request, and either returns an instant result
+    /// (cache hit, or the user "typed through" the shown suggestion) or schedules a debounced provider request whose result
+    /// is delivered to the callback ON A WORKER THREAD (marshal it; then check <see cref="InlineCompletionResult.IsStillValidFor"/>).
+    /// Providers: Rymiq AI (signed in) via the realtime WebSocket with HTTPS fallback; any other configured provider via a
+    /// fill-in-the-middle chat prompt (model <see cref="IdePersistentSettings.AutocompleteModel"/>); Ollama works offline.
+    /// Strict C# 5.
+    /// </summary>
+    public sealed class InlineCompletionService : IDisposable
+    {
+        public const int MaxPrefixChars = 12000;
+        public const int MaxSuffixChars = 4000;
+        public const int ByokPrefixChars = 6000;
+        public const int ByokSuffixChars = 2000;
+        public const int DefaultRymiqDebounceMs = 120;
+        public const int DefaultByokDebounceMs = 260;
+        public const int MaxLines = 12;
+
+        private readonly LlmHarnessAndAgentEngine engine;
+        private readonly IdePersistentSettings settings;
+        private readonly object gate = new object();
+        private readonly CompletionCache cache = new CompletionCache(64);
+        private CancellationTokenSource current;
+        private int generation;
+        private ShownSuggestion lastShown;
+        private DateTime cooldownUntilUtc = DateTime.MinValue;
+        private string cooldownReason = PausedReason;
+        public const string PausedReason = "paused after a provider error";
+        private string lastSkipReason = "";
+        private bool disposed;
+        // Per-keystroke caches (UI thread): document length per edit version, exclusion verdict per path + setting.
+        private WeakReference lengthBuf;
+        private int lengthVersion = -1;
+        private int lengthLineCount = -1;
+        private long lengthValue;
+        private string exclusionPath;
+        private string exclusionPatterns;
+        private string exclusionReason;
+
+        /// <summary>The provider selected in the UI (chat model picker). Required; null result = nothing configured.</summary>
+        public Func<ByokVendor> ActiveVendorProvider;
+        /// <summary>Workspace root used to compute the relative path sent with the request (optional).</summary>
+        public Func<string> WorkspaceRootProvider;
+        /// <summary>Test seam replacing the network provider: (context, vendor, token) -> raw completion.</summary>
+        public Func<InlineCompletionContext, ByokVendor, CancellationToken, Task<string>> ProviderOverride;
+        /// <summary>&gt;= 0 overrides the debounce (tests); otherwise the setting / automatic value.</summary>
+        public int DebounceMsOverride = -1;
+        public Func<int, CancellationToken, Task> DelayAsync = delegate(int ms, CancellationToken ct) { return Task.Delay(ms, ct); };
+
+        /// <summary>A provider request failed (worker thread). Quota / plan errors also pause requests for a while.</summary>
+        public event Action<Exception> RequestFailed;
+
+        public InlineCompletionService(LlmHarnessAndAgentEngine engine, IdePersistentSettings settings)
+        {
+            this.engine = engine;
+            this.settings = settings;
+        }
+
+        /// <summary>Current request generation (incremented by every request / cancel).</summary>
+        public int Generation { get { return Thread.VolatileRead(ref generation); } }
+        /// <summary>Why the last request was skipped ("" when it was not).</summary>
+        public string LastSkipReason { get { lock (gate) return lastSkipReason; } }
+        /// <summary>Provider requests actually started (diagnostics / tests).</summary>
+        public int ProviderRequestCount { get { return Thread.VolatileRead(ref providerRequests); } }
+        private int providerRequests;
+
+        /// <summary>Cancels the pending request (Escape, focus loss, buffer switch) and forgets the shown suggestion.</summary>
+        public void Cancel()
+        {
+            CancellationTokenSource old;
+            lock (gate)
+            {
+                Interlocked.Increment(ref generation);
+                old = current;
+                current = null;
+                lastShown = null;
+            }
+            if (old != null) { try { old.Cancel(); } catch { } }
+        }
+
+        public void ClearCache()
+        {
+            cache.Clear();
+        }
+
+        public void Dispose()
+        {
+            disposed = true;
+            Cancel();
+        }
+
+        /// <summary>Debounce for <paramref name="vendor"/>: override, then the setting, then 120 ms (Rymiq AI) / 260 ms (BYOK).</summary>
+        public int GetDebounceMs(ByokVendor vendor)
+        {
+            if (DebounceMsOverride >= 0) return DebounceMsOverride;
+            if (settings != null && settings.InlineCompletionDebounceMs > 0) return settings.InlineCompletionDebounceMs;
+            return VendorReadiness.IsRymiq(vendor) ? DefaultRymiqDebounceMs : DefaultByokDebounceMs;
+        }
+
+        private RymiqAccountService Account
+        {
+            get { return engine != null ? engine.RymiqAccount : RymiqAccountService.Shared; }
+        }
+
+        /// <summary>
+        /// UI thread. Returns an instant result to show now, or null (a request was scheduled — result via
+        /// <paramref name="onResult"/> on a worker thread — or it was skipped: see <see cref="LastSkipReason"/>).
+        /// </summary>
+        public InlineCompletionResult RequestCompletion(EditorTabBuffer buf, Action<InlineCompletionResult> onResult)
+        {
+            CancellationTokenSource cts = new CancellationTokenSource();
+            CancellationTokenSource old;
+            int gen;
+            lock (gate)
+            {
+                gen = Interlocked.Increment(ref generation);
+                old = current;
+                current = cts;
+            }
+            if (old != null) { try { old.Cancel(); } catch { } }
+
+            ByokVendor vendor = null;
+            try { Func<ByokVendor> f = ActiveVendorProvider; if (f != null) vendor = f(); } catch { }
+            string reason = disposed ? "disposed" : GetSkipReason(buf, vendor);
+            bool paused = false;
+            if (reason == null && DateTime.UtcNow < CooldownUntilUtc) { lock (gate) reason = cooldownReason; paused = true; }
+            if (reason != null)
+            {
+                lock (gate) { lastSkipReason = reason; if (!paused) lastShown = null; }
+                return null;
+            }
+
+            bool rymiq = VendorReadiness.IsRymiq(vendor);
+            InlineCompletionContext ctx = BuildContext(buf, buf.CursorLine, buf.CursorCol, RelativePathFor(buf),
+                rymiq ? MaxPrefixChars : ByokPrefixChars, rymiq ? MaxSuffixChars : ByokSuffixChars);
+
+            string remainder = TryContinueShown(ctx);
+            if (remainder != null)
+            {
+                lock (gate) lastSkipReason = "";
+                InlineCompletionResult instant = MakeResult(buf, ctx, remainder, gen, "type-through");
+                RememberShown(ctx, remainder);
+                return instant;
+            }
+
+            string key = CacheKey(ctx, vendor);
+            string cached;
+            if (cache.TryGet(key, out cached))
+            {
+                lock (gate) lastSkipReason = string.IsNullOrEmpty(cached) ? "cached: no suggestion" : "";
+                if (string.IsNullOrEmpty(cached)) { lock (gate) lastShown = null; return null; }
+                RememberShown(ctx, cached);
+                return MakeResult(buf, ctx, cached, gen, "cache");
+            }
+
+            lock (gate) { lastSkipReason = ""; lastShown = null; }
+            int debounce = GetDebounceMs(vendor);
+            CancellationToken token = cts.Token;
+            Task.Run(async delegate
+            {
+                try
+                {
+                    if (debounce > 0) await DelayAsync(debounce, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested || gen != Generation) return;
+                    Interlocked.Increment(ref providerRequests);
+                    string raw = await CallProviderAsync(ctx, vendor, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested) return;
+                    string text = PostProcess(raw, ctx);
+                    cache.Put(key, text ?? "");
+                    if (gen != Generation || string.IsNullOrEmpty(text)) return;
+                    RememberShown(ctx, text);
+                    if (onResult != null)
+                        onResult(MakeResult(buf, ctx, text, gen, ProviderOverride != null ? "test" : (rymiq ? "rymiq" : "byok")));
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    NoteFailure(ex);
+                }
+            });
+            return null;
+        }
+
+        private DateTime CooldownUntilUtc
+        {
+            get { lock (gate) return cooldownUntilUtc; }
+            set { lock (gate) cooldownUntilUtc = value; }
+        }
+
+        private void NoteFailure(Exception ex)
+        {
+            RymiqApiException rex = ex as RymiqApiException;
+            if (rex != null)
+            {
+                lock (gate) cooldownReason = PausedReason;
+                if (rex.Status == 402 || rex.Status == 403 || rex.Code == "not_signed_in" || rex.IsSessionEnded)
+                    CooldownUntilUtc = DateTime.UtcNow.AddMinutes(5);
+                else if (rex.IsFairUseLimit)
+                {
+                    // Daily cap: pause until it resets (resets_at, else Retry-After, else 15 min) - one status message, no retries.
+                    DateTime until = rex.ResetsAtUtc.HasValue ? rex.ResetsAtUtc.Value
+                        : DateTime.UtcNow.AddMilliseconds(rex.RetryAfterMs > 0 ? rex.RetryAfterMs : 15 * 60 * 1000);
+                    if (until > DateTime.UtcNow.AddHours(25)) until = DateTime.UtcNow.AddHours(25);
+                    lock (gate) cooldownReason = "paused until " + RymiqApiException.FormatLocalTime(until) + " (today's fair-use limit reached)";
+                    CooldownUntilUtc = until;
+                }
+                else if (rex.Status == 429)
+                    CooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(rex.RetryAfterMs > 0 ? rex.RetryAfterMs : 10000);
+                else if (rex.Status == 503)
+                    CooldownUntilUtc = DateTime.UtcNow.AddMinutes(1);
+            }
+            Action<Exception> h = RequestFailed;
+            if (h != null) { try { h(ex); } catch { } }
+        }
+
+        /// <summary>Clears a provider-error pause (e.g. after signing in again).</summary>
+        public void ResetCooldown()
+        {
+            CooldownUntilUtc = DateTime.MinValue;
+            lock (gate) cooldownReason = PausedReason;
+        }
+
+        private Task<string> CallProviderAsync(InlineCompletionContext ctx, ByokVendor vendor, CancellationToken ct)
+        {
+            Func<InlineCompletionContext, ByokVendor, CancellationToken, Task<string>> o = ProviderOverride;
+            if (o != null) return o(ctx, vendor, ct);
+            if (engine == null) return Task.FromResult("");
+            string model = settings != null ? settings.AutocompleteModel : "";
+            return engine.RequestInlineCompletionRawAsync(vendor, ctx, VendorReadiness.IsRymiq(vendor) ? null : model, ct);
+        }
+
+        private static InlineCompletionResult MakeResult(EditorTabBuffer buf, InlineCompletionContext ctx, string text, int gen, string source)
+        {
+            InlineCompletionResult r = new InlineCompletionResult();
+            r.Buffer = buf;
+            r.Text = text;
+            r.Line = ctx.Line;
+            r.Col = ctx.Col;
+            r.Generation = gen;
+            r.Source = source;
+            return r;
+        }
+
+        private string RelativePathFor(EditorTabBuffer buf)
+        {
+            string root = null;
+            try { Func<string> f = WorkspaceRootProvider; if (f != null) root = f(); } catch { }
+            string full = buf.FilePath ?? "";
+            if (!string.IsNullOrEmpty(root) && !string.IsNullOrEmpty(full))
+            {
+                try
+                {
+                    string r = Path.GetFullPath(root).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                    string f2 = Path.GetFullPath(full);
+                    if (f2.StartsWith(r, StringComparison.OrdinalIgnoreCase)) return f2.Substring(r.Length).Replace('\\', '/');
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        // ------------------------------------------------------------------ Skip rules
+
+        /// <summary>Why no completion should be requested for <paramref name="buf"/> (null = go ahead).</summary>
+        public string GetSkipReason(EditorTabBuffer buf, ByokVendor vendor)
+        {
+            if (settings != null && !settings.EnableInlineGhostText) return "inline suggestions are disabled";
+            if (buf == null || buf.Lines == null || buf.Lines.Count == 0) return "no editor";
+            string excluded = ExclusionReason(buf);
+            if (excluded != null) return excluded;
+            if (buf.IsReadOnly || buf.IsReadOnlyDiffPreview) return "read-only editor";
+            if (buf.IsLargeFileViewer || buf.IsLargeFile) return "large file";
+            if (settings != null && CachedTextLength(buf) > LargeFilePolicy.ThresholdBytes(settings)) return "large file";
+            if (buf.HasSelection()) return "selection active";
+            if (buf.HasMultiCursors) return "multiple cursors";
+            int line = buf.CursorLine, col = buf.CursorCol;
+            if (line < 0 || line >= buf.Lines.Count) return "caret out of range";
+            string text = buf.Lines[line] ?? "";
+            if (col < 0 || col > text.Length) return "caret out of range";
+            if (col < text.Length && IsIdentifierChar(text[col])) return "caret inside a word";
+            if (IsWhitespaceOnlyBefore(buf, line, col)) return "nothing typed yet";
+            if (vendor == null) return "no AI provider selected";
+            if (VendorReadiness.IsRymiq(vendor))
+            {
+                RymiqAccountService a = Account;
+                if (a == null || !a.IsSignedIn) return "signed out of Rymiq AI";
+                RymiqAccountSnapshot snap = a.GetSnapshot();
+                if (snap.MeFetchedUtc != DateTime.MinValue && !snap.AutocompleteEnabled) return "autocomplete is not included in the Rymiq AI plan";
+            }
+            else if (vendor.Id == "ollama")
+            {
+                if ((engine == null || !engine.LocalOllamaDetected) && string.IsNullOrWhiteSpace(vendor.ApiKey) && ProviderOverride == null)
+                    return "local Ollama not detected";
+            }
+            else if (!VendorReadiness.HasUsableApiKey(vendor))
+            {
+                return "AI provider not configured";
+            }
+            if (NetworkLedger.OfflineMode && !NetworkLedger.IsLoopback(LlmHarnessAndAgentEngine.GetVendorEndpoint(vendor)))
+                return "Offline Mode (cloud provider)";
+            return null;
+        }
+
+        /// <summary>Secret-file / user exclusion for the buffer's file (cached per path and setting value).</summary>
+        private string ExclusionReason(EditorTabBuffer buf)
+        {
+            string path = !string.IsNullOrEmpty(buf.FilePath) ? buf.FilePath : (buf.FileName ?? "");
+            string patterns = settings != null ? (settings.InlineCompletionExcludePatterns ?? "") : "";
+            lock (gate)
+            {
+                if (exclusionPath != null && string.Equals(exclusionPath, path, StringComparison.Ordinal) &&
+                    string.Equals(exclusionPatterns, patterns, StringComparison.Ordinal))
+                    return exclusionReason;
+            }
+            string reason = InlineCompletionExclusions.GetReason(path, patterns);
+            if (reason != null) reason = "excluded file: " + reason;
+            lock (gate)
+            {
+                exclusionPath = path;
+                exclusionPatterns = patterns;
+                exclusionReason = reason;
+            }
+            return reason;
+        }
+
+        /// <summary>Document length, recomputed only when the buffer's edit version / line count changed (not per keystroke).</summary>
+        private long CachedTextLength(EditorTabBuffer buf)
+        {
+            int version = buf.EditVersion;
+            int count = buf.Lines.Count;
+            lock (gate)
+            {
+                if (lengthBuf != null && ReferenceEquals(lengthBuf.Target, buf) && lengthVersion == version && lengthLineCount == count)
+                    return lengthValue;
+            }
+            long len = buf.TextLength;
+            lock (gate)
+            {
+                lengthBuf = new WeakReference(buf);
+                lengthVersion = version;
+                lengthLineCount = count;
+                lengthValue = len;
+            }
+            return len;
+        }
+
+        public static bool IsIdentifierChar(char c)
+        {
+            return char.IsLetterOrDigit(c) || c == '_' || c == '$';
+        }
+
+        private static bool IsWhitespaceOnlyBefore(EditorTabBuffer buf, int line, int col)
+        {
+            string cur = buf.Lines[line] ?? "";
+            for (int i = Math.Min(col, cur.Length) - 1; i >= 0; i--)
+                if (!char.IsWhiteSpace(cur[i])) return false;
+            for (int l = line - 1; l >= 0; l--)
+            {
+                string t = buf.Lines[l] ?? "";
+                for (int i = 0; i < t.Length; i++)
+                    if (!char.IsWhiteSpace(t[i])) return false;
+            }
+            return true;
+        }
+
+        // ------------------------------------------------------------------ Context
+
+        public static InlineCompletionContext BuildContext(EditorTabBuffer buf, int line, int col, string relativePath)
+        {
+            return BuildContext(buf, line, col, relativePath, MaxPrefixChars, MaxSuffixChars);
+        }
+
+        /// <summary>Prefix (≤ <paramref name="maxPrefix"/>) / suffix (≤ <paramref name="maxSuffix"/>) windows cut on line boundaries.</summary>
+        public static InlineCompletionContext BuildContext(EditorTabBuffer buf, int line, int col, string relativePath, int maxPrefix, int maxSuffix)
+        {
+            InlineCompletionContext ctx = new InlineCompletionContext();
+            if (buf == null || buf.Lines == null || buf.Lines.Count == 0) return ctx;
+            line = Math.Max(0, Math.Min(line, buf.Lines.Count - 1));
+            string cur = buf.Lines[line] ?? "";
+            col = Math.Max(0, Math.Min(col, cur.Length));
+            ctx.Line = line;
+            ctx.Col = col;
+            ctx.LinePrefix = cur.Substring(0, col);
+            ctx.LineSuffix = cur.Substring(col);
+
+            // Prefix: whole lines going up while they fit.
+            string head = RymiqText.SafeTail(ctx.LinePrefix, maxPrefix); // never split a surrogate pair
+            List<string> before = new List<string>();
+            int used = head.Length;
+            for (int l = line - 1; l >= 0; l--)
+            {
+                string t = buf.Lines[l] ?? "";
+                if (used + t.Length + 1 > maxPrefix) break;
+                before.Add(t);
+                used += t.Length + 1;
+            }
+            StringBuilder p = new StringBuilder(used + 16);
+            for (int i = before.Count - 1; i >= 0; i--) p.Append(before[i]).Append('\n');
+            p.Append(head);
+            ctx.Prefix = p.ToString();
+
+            // Suffix: rest of the line, then whole lines going down while they fit.
+            string tail = RymiqText.SafeHead(ctx.LineSuffix, maxSuffix);
+            StringBuilder s = new StringBuilder(Math.Min(maxSuffix, 65536) + 16);
+            s.Append(tail);
+            int usedS = tail.Length;
+            for (int l = line + 1; l < buf.Lines.Count; l++)
+            {
+                string t = buf.Lines[l] ?? "";
+                if (usedS + t.Length + 1 > maxSuffix) break;
+                s.Append('\n').Append(t);
+                usedS += t.Length + 1;
+            }
+            ctx.Suffix = s.ToString();
+
+            string lang = buf.Language;
+            if (string.IsNullOrEmpty(lang))
+            {
+                try { lang = Path.GetExtension(buf.FileName ?? buf.FilePath ?? "").TrimStart('.').ToLowerInvariant(); } catch { lang = ""; }
+            }
+            ctx.Language = lang ?? "";
+            ctx.FilePath = buf.FilePath ?? "";
+            string rel = relativePath;
+            if (string.IsNullOrEmpty(rel)) rel = !string.IsNullOrEmpty(buf.RelativePath) ? buf.RelativePath : (buf.FileName ?? "");
+            ctx.RelativePath = (rel ?? "").Replace('\\', '/');
+            return ctx;
+        }
+
+        // ------------------------------------------------------------------ Type-through + cache
+
+        private sealed class ShownSuggestion
+        {
+            public string Path;
+            public int Line;
+            public string LinePrefix;
+            public string Text;
+        }
+
+        private void RememberShown(InlineCompletionContext ctx, string text)
+        {
+            ShownSuggestion s = new ShownSuggestion();
+            s.Path = ctx.FilePath + "|" + ctx.RelativePath;
+            s.Line = ctx.Line;
+            s.LinePrefix = ctx.LinePrefix;
+            s.Text = text;
+            lock (gate) lastShown = s;
+        }
+
+        private string TryContinueShown(InlineCompletionContext ctx)
+        {
+            ShownSuggestion s;
+            lock (gate) s = lastShown;
+            if (s == null || s.Line != ctx.Line || s.Path != ctx.FilePath + "|" + ctx.RelativePath) return null;
+            if (ctx.LinePrefix.Length <= s.LinePrefix.Length || !ctx.LinePrefix.StartsWith(s.LinePrefix, StringComparison.Ordinal)) return null;
+            string typed = ctx.LinePrefix.Substring(s.LinePrefix.Length);
+            string rest = TypeThrough(s.Text, typed);
+            if (string.IsNullOrEmpty(rest)) return null;
+            rest = TrimSuffixOverlap(rest, ctx);
+            return string.IsNullOrEmpty(rest) || rest.Trim().Length == 0 ? null : rest;
+        }
+
+        /// <summary>
+        /// "Typing through" a suggestion: the remainder of <paramref name="ghost"/> after the user typed
+        /// <paramref name="typed"/>, "" when it was typed completely, or null when the typed text diverged.
+        /// </summary>
+        public static string TypeThrough(string ghost, string typed)
+        {
+            if (string.IsNullOrEmpty(ghost)) return null;
+            if (string.IsNullOrEmpty(typed)) return ghost;
+            if (!ghost.StartsWith(typed, StringComparison.Ordinal)) return null;
+            return ghost.Substring(typed.Length);
+        }
+
+        private static string CacheKey(InlineCompletionContext ctx, ByokVendor vendor)
+        {
+            string prefixTail = ctx.Prefix.Length > 1500 ? ctx.Prefix.Substring(ctx.Prefix.Length - 1500) : ctx.Prefix;
+            string suffixHead = ctx.Suffix.Length > 500 ? ctx.Suffix.Substring(0, 500) : ctx.Suffix;
+            string v = vendor == null ? "" : (vendor.Id ?? "") + ":" + (vendor.SelectedModel ?? "");
+            return v + "|" + ctx.FilePath + "|" + ctx.RelativePath + "|" + Fnv64(prefixTail).ToString("x16") + "|" + Fnv64(suffixHead).ToString("x16") + "|" + ctx.Prefix.Length;
+        }
+
+        private static ulong Fnv64(string s)
+        {
+            ulong h = 14695981039346656037UL;
+            for (int i = 0; i < s.Length; i++)
+            {
+                h ^= s[i];
+                h *= 1099511628211UL;
+            }
+            return h;
+        }
+
+        private sealed class CompletionCache
+        {
+            private readonly int capacity;
+            private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, string>>> map = new Dictionary<string, LinkedListNode<KeyValuePair<string, string>>>();
+            private readonly LinkedList<KeyValuePair<string, string>> order = new LinkedList<KeyValuePair<string, string>>();
+            private readonly object gate = new object();
+
+            public CompletionCache(int capacity) { this.capacity = Math.Max(1, capacity); }
+
+            public bool TryGet(string key, out string value)
+            {
+                lock (gate)
+                {
+                    LinkedListNode<KeyValuePair<string, string>> n;
+                    if (map.TryGetValue(key, out n))
+                    {
+                        order.Remove(n);
+                        order.AddFirst(n);
+                        value = n.Value.Value;
+                        return true;
+                    }
+                    value = null;
+                    return false;
+                }
+            }
+
+            public void Put(string key, string value)
+            {
+                lock (gate)
+                {
+                    LinkedListNode<KeyValuePair<string, string>> n;
+                    if (map.TryGetValue(key, out n)) { order.Remove(n); map.Remove(key); }
+                    n = order.AddFirst(new KeyValuePair<string, string>(key, value));
+                    map[key] = n;
+                    while (map.Count > capacity)
+                    {
+                        LinkedListNode<KeyValuePair<string, string>> last = order.Last;
+                        order.RemoveLast();
+                        map.Remove(last.Value.Key);
+                    }
+                }
+            }
+
+            public void Clear()
+            {
+                lock (gate) { map.Clear(); order.Clear(); }
+            }
+        }
+
+        // ------------------------------------------------------------------ Post-processing
+
+        /// <summary>
+        /// Cleans a raw model completion: strips markdown fences and an echo of the current line, caps it at 12 lines,
+        /// trims trailing whitespace, removes text that duplicates what already follows the caret (incl. auto-closed
+        /// brackets), and returns "" when nothing new remains.
+        /// </summary>
+        public static string PostProcess(string raw, InlineCompletionContext ctx)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            if (ctx == null) ctx = new InlineCompletionContext();
+            string t = raw.Replace("\r\n", "\n").Replace('\r', '\n');
+            t = StripFences(t);
+            t = t.Replace("<CURSOR>", "");
+
+            string lp = ctx.LinePrefix ?? "";
+            string lpTrim = lp.TrimStart();
+            if (lpTrim.Length >= 3)
+            {
+                if (t.StartsWith(lp, StringComparison.Ordinal)) t = t.Substring(lp.Length);
+                else if (t.StartsWith(lpTrim, StringComparison.Ordinal)) t = t.Substring(lpTrim.Length);
+            }
+
+            string[] lines = t.Split('\n');
+            int n = Math.Min(lines.Length, MaxLines);
+            StringBuilder sb = new StringBuilder(t.Length);
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0) sb.Append('\n');
+                sb.Append(lines[i].TrimEnd(' ', '\t'));
+            }
+            t = sb.ToString().TrimEnd('\n', ' ', '\t');
+
+            t = TrimSuffixOverlap(t, ctx);
+            if (t.Trim().Length == 0) return "";
+            string suffix = ctx.Suffix ?? "";
+            if (suffix.StartsWith(t, StringComparison.Ordinal)) return "";
+            return t;
+        }
+
+        private static string StripFences(string t)
+        {
+            string s = t.Trim('\n');
+            if (!s.StartsWith("```", StringComparison.Ordinal))
+            {
+                // A fence after some prose: keep only the fenced code.
+                int f = s.IndexOf("\n```", StringComparison.Ordinal);
+                if (f < 0) return t;
+                s = s.Substring(f + 1);
+            }
+            int nl = s.IndexOf('\n');
+            if (nl < 0) return s.Trim('`');
+            string body = s.Substring(nl + 1);
+            int end = body.LastIndexOf("```", StringComparison.Ordinal);
+            if (end >= 0) body = body.Substring(0, end);
+            return body.TrimEnd('\n');
+        }
+
+        private const string Closers = ")]}>\"'`;,";
+
+        /// <summary>Removes the end of <paramref name="t"/> that repeats what already follows the caret.</summary>
+        public static string TrimSuffixOverlap(string t, InlineCompletionContext ctx)
+        {
+            if (string.IsNullOrEmpty(t) || ctx == null) return t ?? "";
+            string suffix = ctx.Suffix ?? "";
+            string rest = ctx.LineSuffix ?? "";
+            int nl = suffix.IndexOf('\n');
+            string afterLines = nl >= 0 ? suffix.Substring(nl + 1) : "";
+
+            // 1) Trailing completion lines that equal the next lines of the file.
+            if (t.IndexOf('\n') >= 0 && afterLines.Length > 0)
+            {
+                string[] comp = t.Split('\n');
+                string[] suf = afterLines.Split('\n');
+                int maxK = Math.Min(comp.Length - 1, Math.Min(suf.Length, MaxLines));
+                for (int k = maxK; k >= 1; k--)
+                {
+                    bool match = true, anyText = false;
+                    for (int i = 0; i < k; i++)
+                    {
+                        string a = comp[comp.Length - k + i].Trim();
+                        string b = suf[i].Trim();
+                        if (a != b) { match = false; break; }
+                        if (a.Length > 0) anyText = true;
+                    }
+                    if (match && anyText)
+                    {
+                        t = string.Join("\n", comp, 0, comp.Length - k).TrimEnd(' ', '\t', '\n');
+                        break;
+                    }
+                }
+            }
+
+            // 2) The rest of the current line (e.g. an auto-closed ")" or "\");").
+            string restTrim = rest.TrimEnd();
+            if (restTrim.Length > 0 && t.Length > 0)
+            {
+                if (IsAllClosers(restTrim))
+                {
+                    for (int k = Math.Min(t.Length, restTrim.Length); k >= 1; k--)
+                    {
+                        string piece = restTrim.Substring(0, k);
+                        if (t.EndsWith(piece, StringComparison.Ordinal) && IsExcess(t, piece))
+                        {
+                            t = t.Substring(0, t.Length - k);
+                            break;
+                        }
+                    }
+                }
+                else if (t.EndsWith(restTrim, StringComparison.Ordinal))
+                {
+                    t = t.Substring(0, t.Length - restTrim.Length);
+                }
+            }
+            return t;
+        }
+
+        private static bool IsAllClosers(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+                if (Closers.IndexOf(s[i]) < 0 && !char.IsWhiteSpace(s[i])) return false;
+            return true;
+        }
+
+        /// <summary>True when every character of <paramref name="piece"/> is unmatched within <paramref name="t"/>.</summary>
+        private static bool IsExcess(string t, string piece)
+        {
+            for (int i = 0; i < piece.Length; i++)
+            {
+                char c = piece[i];
+                int need = 0;
+                for (int j = 0; j < piece.Length; j++) if (piece[j] == c) need++;
+                if (c == ';' || c == ',') continue; // separators are duplicates by definition
+                if (c == '"' || c == '\'' || c == '`')
+                {
+                    int count = 0;
+                    for (int j = 0; j < t.Length; j++) if (t[j] == c) count++;
+                    if (count % 2 == 0) return false;
+                    continue;
+                }
+                char open = c == ')' ? '(' : c == ']' ? '[' : c == '}' ? '{' : '<';
+                int opens = 0, closes = 0;
+                for (int j = 0; j < t.Length; j++)
+                {
+                    if (t[j] == open) opens++;
+                    else if (t[j] == c) closes++;
+                }
+                if (closes - opens < need) return false;
+            }
+            return true;
+        }
+    }
+}

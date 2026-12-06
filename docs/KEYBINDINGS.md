@@ -44,6 +44,9 @@ This file is generated from the default keybindings registry (`DefaultCommands` 
 | editor.action.goToReferences | Go to References | Editor | shift+f12 | shift+f12 | shift+f12 | editorTextFocus |
 | editor.action.indentLines | Indent Line | Editor | cmd+] | ctrl+] | ctrl+] | editorTextFocus |
 | editor.action.inlineAiBar | Inline AI Edit | AI | cmd+i | ctrl+i | ctrl+i |  |
+| editor.action.inlineSuggest.hide | Hide Inline Suggestion | Editor | escape | escape | escape | inlineSuggestionVisible |
+| editor.action.inlineSuggest.toggle | Toggle Inline Suggestions | Preferences |  |  |  |  |
+| editor.action.inlineSuggest.trigger | Trigger Inline Suggestion | Editor | alt+\\ | alt+\\ | alt+\\ | editorTextFocus |
 | editor.action.insertCursorAbove | Add Cursor Above | Multi-cursor | option+cmd+up | ctrl+alt+up | ctrl+alt+up | editorTextFocus |
 | editor.action.insertCursorAtEndOfEachLineSelected | Add Cursors to Line Ends | Multi-cursor | shift+option+i | shift+alt+i | shift+alt+i | editorTextFocus |
 | editor.action.insertCursorBelow | Add Cursor Below | Multi-cursor | option+cmd+down | ctrl+alt+down | ctrl+alt+down | editorTextFocus |
@@ -90,6 +93,9 @@ This file is generated from the default keybindings registry (`DefaultCommands` 
 | markdown.showPreviewToSide | Markdown: Open Preview to the Side | Markdown | cmd+k v | ctrl+k v | ctrl+k v |  |
 | redo | Redo | Editor | cmd+shift+z | ctrl+y | ctrl+y | editorTextFocus |
 | revealFileInOS | Reveal in OS | File | cmd+k r | ctrl+k r | ctrl+k r |  |
+| rymiq.showAccount | Rymiq AI: Show Account | Rymiq AI |  |  |  |  |
+| rymiq.signIn | Rymiq AI: Sign In | Rymiq AI |  |  |  |  |
+| rymiq.signOut | Rymiq AI: Sign Out | Rymiq AI |  |  |  |  |
 | undo | Undo | Editor | cmd+z | ctrl+z | ctrl+z | editorTextFocus |
 | workbench.action.closeActiveEditor | Close Editor | View | cmd+w | ctrl+w | ctrl+w |  |
 | workbench.action.closeAllEditors | Close All Editors | View | cmd+k cmd+w | ctrl+k ctrl+w | ctrl+k ctrl+w |  |

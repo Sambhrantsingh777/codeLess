@@ -2451,6 +2451,8 @@ namespace codeLess.Studio
         public List<AgentToolCallResult> ToolCalls = new List<AgentToolCallResult>();
         public Dictionary<string, string> StagedFileContents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public HarnessTraceEntry Trace;
+        /// <summary>The Rymiq AI error that ended the turn (null otherwise): lets the UI offer Upgrade / Switch to Economy / Sign in.</summary>
+        public RymiqApiException RymiqError;
     }
 
     public class SavedVendorEntry

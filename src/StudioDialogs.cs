@@ -501,6 +501,13 @@ namespace codeLess.Studio
         private Label harnessDetailLabel;
         private Label statusLabel;
         private ByokVendor selectedVendor;
+        private Label keyLabelRef;
+        private Label urlLabelRef;
+        private Label modelLabelRef;
+        private RymiqAccountRowWin rymiqRow;
+        private bool suppressModelCombo;
+        private const string KeyLabelText = "API Key (persisted locally to %AppData%\\codeLess\\settings.json):";
+        private const string ModelLabelText = "Active Coding Model (select or type custom model ID):";
 
         public ByokAndHarnessDialog(LlmHarnessAndAgentEngine engine, IdePersistentSettings settings, StudioTheme theme)
         {
@@ -564,7 +571,7 @@ namespace codeLess.Studio
 
             Label keyLbl = new Label
             {
-                Text = "API Key (persisted locally to %AppData%\\codeLess\\settings.json):",
+                Text = KeyLabelText,
                 AutoSize = true,
                 Location = new Point(22, 48),
                 UseMnemonic = false,
@@ -638,8 +645,14 @@ namespace codeLess.Studio
                 Font = new Font("Consolas", 9.4f)
             };
             modelCombo.ApplyTheme(theme);
+            keyLabelRef = keyLbl;
+            urlLabelRef = urlLbl;
+            modelLabelRef = modelLbl;
+            rymiqRow = new RymiqAccountRowWin(engine.RymiqAccount, theme) { Location = new Point(22, 70), Size = new Size(560, 30), Visible = false };
             modelCombo.SelectedIndexChanged += (s, e) =>
             {
+                if (suppressModelCombo) return;
+                if (VendorReadiness.IsRymiq(selectedVendor)) { OnRymiqTierPicked(); return; }
                 if (selectedVendor != null && !string.IsNullOrWhiteSpace(modelCombo.Text))
                 {
                     selectedVendor.SelectedModel = modelCombo.Text.Trim();
@@ -816,6 +829,7 @@ namespace codeLess.Studio
                 foreach (string m in selectedVendor.Models)
                     modelCombo.Items.Add(m);
                 modelCombo.Text = selectedVendor.SelectedModel;
+                ApplyVendorMode();
 
                 if (settings.ActiveHarnessId == "auto")
                 {
@@ -826,7 +840,7 @@ namespace codeLess.Studio
 
             rightPane.Controls.AddRange(new Control[]
             {
-                titleLbl, keyLbl, apiKeyBox, urlLbl, baseUrlBox, modelLbl, modelCombo,
+                titleLbl, keyLbl, apiKeyBox, rymiqRow, urlLbl, baseUrlBox, modelLbl, modelCombo,
                 harnessLbl, harnessCombo, harnessDetailLabel,
                 testBtn, probeOllamaBtn, closeBtn, statusLabel
             });
@@ -843,13 +857,56 @@ namespace codeLess.Studio
                 vendorList.SelectedIndex = 0;
         }
 
+        /// <summary>Rymiq AI signs in with a browser: no key / base URL; the model list is the plan's tiers (server labels).</summary>
+        private void ApplyVendorMode()
+        {
+            bool r = VendorReadiness.IsRymiq(selectedVendor);
+            keyLabelRef.Text = r ? "Rymiq AI account (browser sign-in, no API key):" : KeyLabelText;
+            apiKeyBox.Visible = !r;
+            urlLabelRef.Visible = !r;
+            baseUrlBox.Visible = !r;
+            rymiqRow.Visible = r;
+            modelLabelRef.Text = r ? "Model tier (labels and availability come from your Rymiq AI plan):" : ModelLabelText;
+            if (!r) { modelCombo.DropDownStyle = ComboBoxStyle.DropDown; return; }
+            rymiqRow.RefreshView();
+            List<RymiqTierChoice> choices = RymiqAccountView.TierChoices(engine.RymiqAccount);
+            suppressModelCombo = true;
+            try
+            {
+                modelCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+                modelCombo.Items.Clear();
+                foreach (RymiqTierChoice c in choices) modelCombo.Items.Add(c);
+                int idx = RymiqAccountView.IndexOfTier(choices, RymiqModels.NormalizeTier(selectedVendor.SelectedModel));
+                if (modelCombo.Items.Count > 0) modelCombo.SelectedIndex = Math.Max(0, idx);
+            }
+            finally { suppressModelCombo = false; }
+        }
+
+        private void OnRymiqTierPicked()
+        {
+            int i = modelCombo.SelectedIndex;
+            RymiqTierChoice c = i >= 0 && i < modelCombo.Items.Count ? modelCombo.Items[i] as RymiqTierChoice : null;
+            if (c == null || selectedVendor == null) return;
+            if (!c.Available)
+            {
+                string billing = engine.RymiqAccount.GetSnapshot().BillingUrl;
+                statusLabel.ForeColor = AgentTrustColors.Warning(theme);
+                statusLabel.Text = c.Label + " is not included in your Rymiq AI plan." + (string.IsNullOrEmpty(billing) ? "" : " Upgrade: " + billing);
+                BeginInvoke(new Action(ApplyVendorMode));
+                return;
+            }
+            selectedVendor.SelectedModel = c.Id;
+            RymiqAccountView.RememberTier(settings, c.Id);
+            engine.SyncVendorsToSettings(settings);
+        }
+
         private void RefreshVendorListLabels()
         {
             int savedIdx = vendorList.SelectedIndex;
             vendorList.Items.Clear();
             foreach (ByokVendor v in engine.Vendors)
             {
-                bool hasKey = (v.Id == "ollama" && engine.LocalOllamaDetected) || (v.Id != "ollama" && !string.IsNullOrWhiteSpace(v.ApiKey) && v.ApiKey.Length >= 5);
+                bool hasKey = (v.Id == "ollama" && engine.LocalOllamaDetected) || (v.Id != "ollama" && VendorReadiness.IsConfigured(v, engine.RymiqAccount));
                 string badge = hasKey ? "✓ " : "○ ";
                 vendorList.Items.Add(badge + v.Name);
             }
@@ -1280,6 +1337,11 @@ namespace codeLess.Studio
             {
                 string wtId = wt[3];
                 addCmd(wt[0], wt[1], wt[2], () => { SelectedCommandId = wtId; this.DialogResult = DialogResult.OK; this.Close(); });
+            }
+            foreach (string[] ry in CodeLessMainForm.RymiqPaletteCommands)
+            {
+                string ryId = ry[3];
+                addCmd(ry[0], ry[1], ry[2], () => { SelectedCommandId = ryId; this.DialogResult = DialogResult.OK; this.Close(); });
             }
             addCmd("Arena", "Best-of-N Arena: Compare Providers With Verification", "",
                 () => { SelectedCommandId = "open_arena"; this.DialogResult = DialogResult.OK; this.Close(); });
@@ -2475,6 +2537,15 @@ namespace codeLess.Studio
         public CodeLessDropdown DefaultEditModelCombo;
         public CodeLessDropdown TemperatureInput;
         public CheckBox PrivacyModeBox;
+        /// <summary>Rymiq AI rows (shown instead of API key / base URL when Rymiq AI is the selected provider).</summary>
+        public RymiqAccountRowWin RymiqAccountRow;
+        public CodeLessDropdown RymiqTierCombo;
+        /// <summary>Autocomplete: model for inline suggestions with BYOK providers (empty = provider default).</summary>
+        public CodeLessDarkInputBox AutocompleteModelInput;
+        /// <summary>Autocomplete: debounce in ms (0 = automatic).</summary>
+        public CodeLessDarkInputBox InlineDebounceInput;
+        /// <summary>Autocomplete: extra file globs never sent for inline suggestions.</summary>
+        public CodeLessDarkInputBox InlineExcludeInput;
         public Action<IdePersistentSettings> OnSettingsLiveChanged;
 
         public SettingsDialog(IdePersistentSettings currentSettings, List<StudioTheme> themes, StudioTheme activeTheme, List<ByokVendor> vendors = null, LlmHarnessAndAgentEngine engine = null)
@@ -2501,6 +2572,9 @@ namespace codeLess.Studio
             string origEditModel = currentSettings.DefaultEditModel;
             double origTemp = currentSettings.AiTemperature;
             bool origPrivacy = currentSettings.PrivacyMode;
+            string origAutocompleteModel = currentSettings.AutocompleteModel;
+            int origInlineDebounce = currentSettings.InlineCompletionDebounceMs;
+            string origInlineExclude = currentSettings.InlineCompletionExcludePatterns;
             this.allThemes = themes;
             this.llmEngine = engine ?? new LlmHarnessAndAgentEngine(currentSettings);
             this.allVendors = vendors ?? this.llmEngine.Vendors;
@@ -2708,7 +2782,8 @@ namespace codeLess.Studio
             body.Controls.Add(TestConnButton);
             y += 32;
 
-            addLabel("API Key (Masked):", y);
+            Label apiKeyLbl = addLabel("API Key (Masked):", y);
+            int apiKeyRowY = y;
             ApiKeyInput = new CodeLessDarkInputBox
             {
                 Location = new Point(240, y),
@@ -2721,7 +2796,8 @@ namespace codeLess.Studio
             body.Controls.Add(ApiKeyInput);
             y += 32;
 
-            addLabel("OpenAI-Compatible Base URL:", y);
+            Label baseUrlLbl = addLabel("OpenAI-Compatible Base URL:", y);
+            int baseUrlRowY = y;
             BaseUrlInput = new CodeLessDarkInputBox
             {
                 Location = new Point(240, y),
@@ -2745,13 +2821,60 @@ namespace codeLess.Studio
             body.Controls.Add(TestConnStatusLabel);
             y += 24;
 
+            // Rymiq AI: browser sign-in row instead of the key, tier picker instead of the base URL.
+            RymiqAccountRow = new RymiqAccountRowWin(this.llmEngine.RymiqAccount, activeTheme) { Location = new Point(240, apiKeyRowY - 1), Size = new Size(425, 30), Visible = false };
+            body.Controls.Add(RymiqAccountRow);
+            RymiqTierCombo = new CodeLessDropdown { Location = new Point(240, baseUrlRowY), Size = new Size(250, 26), DropDownStyle = ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 9.0f), Visible = false };
+            RymiqTierCombo.ApplyTheme(activeTheme);
+            body.Controls.Add(RymiqTierCombo);
+            bool suppressTier = false;
+            Action fillTiers = () =>
+            {
+                ByokVendor rv = null;
+                foreach (ByokVendor cand in this.allVendors) if (VendorReadiness.IsRymiq(cand)) { rv = cand; break; }
+                List<RymiqTierChoice> choices = RymiqAccountView.TierChoices(this.llmEngine.RymiqAccount);
+                suppressTier = true;
+                try
+                {
+                    RymiqTierCombo.Items.Clear();
+                    foreach (RymiqTierChoice c in choices) RymiqTierCombo.Items.Add(c);
+                    int ti = RymiqAccountView.IndexOfTier(choices, RymiqModels.NormalizeTier(rv != null ? rv.SelectedModel : null));
+                    if (RymiqTierCombo.Items.Count > 0) RymiqTierCombo.SelectedIndex = Math.Max(0, ti);
+                }
+                finally { suppressTier = false; }
+            };
+            RymiqTierCombo.SelectedIndexChanged += (s, e) =>
+            {
+                if (suppressTier) return;
+                int ti = RymiqTierCombo.SelectedIndex;
+                RymiqTierChoice c = ti >= 0 && ti < RymiqTierCombo.Items.Count ? RymiqTierCombo.Items[ti] as RymiqTierChoice : null;
+                if (c == null) return;
+                if (!c.Available)
+                {
+                    TestConnStatusLabel.ForeColor = AgentTrustColors.Warning(activeTheme);
+                    TestConnStatusLabel.Text = c.Label + " is not included in your Rymiq AI plan.";
+                    BeginInvoke(fillTiers);
+                    return;
+                }
+                foreach (ByokVendor cand in this.allVendors) if (VendorReadiness.IsRymiq(cand)) cand.SelectedModel = c.Id;
+                RymiqAccountView.RememberTier(this.settings, c.Id);
+            };
+
             Action syncVendorFields = () =>
             {
                 int idx = ProviderCombo.SelectedIndex;
                 if (idx >= 0 && idx < this.allVendors.Count)
                 {
                     ByokVendor v = this.allVendors[idx];
-                    ApiKeyInput.Text = v.RuntimeApiKey ?? "";
+                    bool rymiq = VendorReadiness.IsRymiq(v);
+                    ApiKeyInput.Visible = !rymiq;
+                    BaseUrlInput.Visible = !rymiq;
+                    RymiqAccountRow.Visible = rymiq;
+                    RymiqTierCombo.Visible = rymiq;
+                    apiKeyLbl.Text = rymiq ? "Rymiq AI Account:" : "API Key (Masked):";
+                    baseUrlLbl.Text = rymiq ? "Model Tier:" : "OpenAI-Compatible Base URL:";
+                    if (rymiq) { RymiqAccountRow.RefreshView(); fillTiers(); }
+                    ApiKeyInput.Text = rymiq ? "" : (v.RuntimeApiKey ?? "");
                     BaseUrlInput.Text = v.EndpointUrl ?? "";
                 }
             };
@@ -2761,7 +2884,7 @@ namespace codeLess.Studio
             ApiKeyInput.TextChanged += (s, e) =>
             {
                 int idx = ProviderCombo.SelectedIndex;
-                if (idx >= 0 && idx < this.allVendors.Count)
+                if (idx >= 0 && idx < this.allVendors.Count && !VendorReadiness.IsRymiq(this.allVendors[idx]))
                     this.allVendors[idx].RuntimeApiKey = ApiKeyInput.Text.Trim();
             };
             BaseUrlInput.TextChanged += (s, e) =>
@@ -2776,8 +2899,8 @@ namespace codeLess.Studio
                 int idx = ProviderCombo.SelectedIndex;
                 if (idx < 0 || idx >= this.allVendors.Count) return;
                 ByokVendor v = this.allVendors[idx];
-                v.RuntimeApiKey = ApiKeyInput.Text.Trim();
-                if (!string.IsNullOrWhiteSpace(BaseUrlInput.Text))
+                if (!VendorReadiness.IsRymiq(v)) v.RuntimeApiKey = ApiKeyInput.Text.Trim();
+                if (!VendorReadiness.IsRymiq(v) && !string.IsNullOrWhiteSpace(BaseUrlInput.Text))
                     v.EndpointUrl = BaseUrlInput.Text.Trim();
 
                 TestConnStatusLabel.ForeColor = activeTheme.WarnAmber;
@@ -2840,6 +2963,49 @@ namespace codeLess.Studio
             PrivacyModeBox = addCheck("Privacy mode (zero data retention)", settings.PrivacyMode, 355, y + 2);
             y += 38;
 
+            // AUTOCOMPLETE (inline suggestions / ghost text)
+            addSectionHeader("AUTOCOMPLETE", y);
+            y += 26;
+            GhostTextBox.Location = new Point(24, y);
+            GhostTextBox.Text = "Show inline suggestions (ghost text) while typing";
+            y += 28;
+            addLabel("Autocomplete Model:", y);
+            AutocompleteModelInput = new CodeLessDarkInputBox
+            {
+                Location = new Point(240, y),
+                Size = new Size(425, 26),
+                Placeholder = "Provider default (ignored for Rymiq AI)",
+                Text = settings.AutocompleteModel ?? "",
+                Font = new Font("Consolas", 9.0f)
+            };
+            AutocompleteModelInput.ApplyTheme(activeTheme);
+            body.Controls.Add(AutocompleteModelInput);
+            y += 32;
+            addLabel("Suggestion Delay (ms):", y);
+            InlineDebounceInput = new CodeLessDarkInputBox
+            {
+                Location = new Point(240, y),
+                Size = new Size(120, 26),
+                Placeholder = "0 = automatic",
+                Text = settings.InlineCompletionDebounceMs.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Font = new Font("Consolas", 9.0f)
+            };
+            InlineDebounceInput.ApplyTheme(activeTheme);
+            body.Controls.Add(InlineDebounceInput);
+            y += 32;
+            addLabel("Excluded Files:", y);
+            InlineExcludeInput = new CodeLessDarkInputBox
+            {
+                Location = new Point(240, y),
+                Size = new Size(425, 26),
+                Placeholder = "e.g. *.secret, config/prod/** (.env, *.pem, *.key always excluded)",
+                Text = settings.InlineCompletionExcludePatterns ?? "",
+                Font = new Font("Consolas", 9.0f)
+            };
+            InlineExcludeInput.ApplyTheme(activeTheme);
+            body.Controls.Add(InlineExcludeInput);
+            y += 38;
+
             Action liveApply = () =>
             {
                 SaveSettings();
@@ -2865,6 +3031,9 @@ namespace codeLess.Studio
             DefaultEditModelCombo.SelectedIndexChanged += (s, e) => liveApply();
             TemperatureInput.SelectedIndexChanged += (s, e) => liveApply();
             PrivacyModeBox.CheckedChanged += (s, e) => liveApply();
+            AutocompleteModelInput.TextChanged += (s, e) => liveApply();
+            InlineDebounceInput.TextChanged += (s, e) => liveApply();
+            InlineExcludeInput.TextChanged += (s, e) => liveApply();
 
             Button saveBtn = new Button
             {
@@ -2924,6 +3093,9 @@ namespace codeLess.Studio
                 settings.DefaultEditModel = origEditModel;
                 settings.AiTemperature = origTemp;
                 settings.PrivacyMode = origPrivacy;
+                settings.AutocompleteModel = origAutocompleteModel;
+                settings.InlineCompletionDebounceMs = origInlineDebounce;
+                settings.InlineCompletionExcludePatterns = origInlineExclude;
                 if (ParityBlock != null) ParityBlock.Revert(settings);
                 settings.Save();
                 if (OnSettingsLiveChanged != null)
@@ -3040,6 +3212,14 @@ namespace codeLess.Studio
                 settings.AiTemperature = (float)TemperatureInput.Value;
             if (PrivacyModeBox != null)
                 settings.PrivacyMode = PrivacyModeBox.Checked;
+            if (AutocompleteModelInput != null)
+                settings.AutocompleteModel = (AutocompleteModelInput.Text ?? "").Trim();
+            if (InlineExcludeInput != null)
+                settings.InlineCompletionExcludePatterns = (InlineExcludeInput.Text ?? "").Trim();
+            int debounceMs;
+            if (InlineDebounceInput != null && int.TryParse((InlineDebounceInput.Text ?? "").Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out debounceMs) &&
+                debounceMs >= 0 && debounceMs <= 5000)
+                settings.InlineCompletionDebounceMs = debounceMs;
             if (allVendors != null && llmEngine != null)
                 llmEngine.SyncVendorsToSettings(settings);
             settings.Save();
@@ -3183,7 +3363,7 @@ namespace codeLess.Studio
                 Location = new Point(24, 68),
                 Size = new Size(412, 132),
                 Text = string.Format(
-                    "Version: 3.4.2 (Publisher: Savatarr)\n" +
+                    "Version: 3.5.0 (Publisher: Savatarr)\n" +
                     "CLR Runtime: .NET {0} ({1}-bit)\n" +
                     "OS Version: {2}\n" +
                     "Process Working Set: {3:F1} MB (Private: {4:F1} MB)\n" +

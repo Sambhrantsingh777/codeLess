@@ -2610,7 +2610,7 @@ namespace codeLess.AvaloniaApp
             currentAgentMode = modeId.ToLowerInvariant();
             if (statusAiModelBtn != null)
             {
-                statusAiModelBtn.Content = new LiteralTextBlock($"✦ {settings.ActiveModel} ({currentAgentMode})");
+                statusAiModelBtn.Content = new LiteralTextBlock($"✦ {ActiveModelDisplayText()} ({currentAgentMode})");
             }
             if (currentTheme == null) return;
             Color accent = AvaloniaColorHelper.ToAvColor(currentTheme.AccentPrimary);
@@ -2633,6 +2633,7 @@ namespace codeLess.AvaloniaApp
         {
             string prompt = (overridePrompt ?? chatPromptInput.Text ?? "").Trim();
             if (string.IsNullOrEmpty(prompt)) return;
+            if (InterceptRymiqSignedOutSend()) return; // keeps the prompt; the composer shows "Sign in to Rymiq AI"
             if (EnsureAiEngine().IsTurnRunning)
             {
                 // Keep the prompt in the composer: one request at a time per chat (VS Code), Stop is on the send button.
@@ -3056,6 +3057,7 @@ namespace codeLess.AvaloniaApp
             all.AddRange(BuildAgentTrustPaletteCommands());
             all.AddRange(BuildWorkspaceTrustPaletteCommands());
             all.AddRange(BuildExtensionPaletteCommands());
+            all.AddRange(BuildRymiqPaletteCommands());
             foreach (var item in all)
             {
                 if (string.IsNullOrEmpty(item.Id))
@@ -3165,10 +3167,12 @@ namespace codeLess.AvaloniaApp
                     ApplyEditorIndentAndWrapSettings(updated);
                     ApplyGitParitySettings();
                     ApplyEditorNicetySettings();
+                    ApplyRymiqSettings();
                     UpdateStatusBar();
                 },
                 () => ModalHost.CloseModal(),
-                BuildSettingsTrustSection());
+                BuildSettingsTrustSection(),
+                BuildRymiqSettingsHooks());
             ModalHost.ShowModal("settings", "Preferences: Settings — codeLess", view, 680);
         }
 
@@ -3209,7 +3213,7 @@ namespace codeLess.AvaloniaApp
             var stack = new StackPanel { Spacing = 8 };
             stack.Children.Add(new TextBlock
             {
-                Text = "codeLess v3.4.2",
+                Text = "codeLess v3.5.0",
                 FontSize = 18,
                 FontWeight = FontWeight.Bold,
                 Foreground = new SolidColorBrush(textPrimary)
@@ -3857,6 +3861,7 @@ namespace codeLess.AvaloniaApp
             var tracker = trust.BeginTurn(eng, wsSnapshot, prompt);
             userItem.TurnId = tracker.TurnId; // the message's Restore button undoes back to this turn
             List<TurnFileChange> terminalChanges = null;
+            var stream = BeginChatStreaming(eng, preferredVendor); // OnStreamingChunk → feed, ~30 fps, unsubscribed below
             var loopTask = Task.Run(async () =>
             {
                 try
@@ -3873,11 +3878,16 @@ namespace codeLess.AvaloniaApp
             AgentExecutionTurnResult turnResult;
             try
             {
-                turnResult = AvaloniaTerminalEmulatorControl.IsDesktopRuntime
+                turnResult = AvaloniaTerminalEmulatorControl.IsDesktopRuntime || AwaitChatTurnsAsynchronously
                     ? await loopTask
                     : loopTask.GetAwaiter().GetResult();
             }
-            finally { SetChatTurnBusy(false); }
+            finally { SetChatTurnBusy(false); EndChatStreaming(stream); }
+            if (turnResult?.RymiqError != null)
+            {
+                AddRymiqErrorCard(turnResult.RymiqError, prompt);
+                return turnResult.AssistantReply ?? "";
+            }
             if (LlmHarnessAndAgentEngine.IsBusyResult(turnResult))
             {
                 AgentFeed.AddMessage(new AvaloniaAgentFeedItem { Role = "system", Content = turnResult.AssistantReply });

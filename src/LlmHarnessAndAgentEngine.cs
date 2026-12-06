@@ -367,7 +367,8 @@ namespace codeLess.Studio
                     RecommendedTemp = 0.05,
                     Description = "Low-latency Fill-In-the-Middle (FIM) and surgical code synthesis harness for fast local and LPU coding models.",
                     SystemPromptDirective = "Emit direct, zero-prose surgical code patches and fast inline completions matching surrounding indentation."
-                }
+                },
+                CreateManagedNeutralHarness()
             };
         }
 
@@ -387,6 +388,7 @@ namespace codeLess.Studio
                     Models = new[] { "claude-sonnet-4-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5" },
                     EnvVarName = "ANTHROPIC_API_KEY"
                 },
+                CreateRymiqVendor(settings),
                 new ByokVendor
                 {
                     Id = "openai",
@@ -507,7 +509,12 @@ namespace codeLess.Studio
                 foreach (SavedVendorEntry sv in settings.Vendors)
                 {
                     ByokVendor match = Vendors.FirstOrDefault(x => x.Id == sv.Id);
-                    if (match != null)
+                    if (match != null && VendorReadiness.IsRymiq(match))
+                    {
+                        // Only the tier is user-chosen; the endpoint follows RymiqBaseUrl and no API key is ever used.
+                        if (RymiqModels.IsTier(sv.SelectedModel)) match.SelectedModel = sv.SelectedModel;
+                    }
+                    else if (match != null)
                     {
                         if (!string.IsNullOrWhiteSpace(sv.ApiKey)) match.ApiKey = sv.ApiKey;
                         if (!string.IsNullOrWhiteSpace(sv.BaseUrl)) match.BaseUrl = sv.BaseUrl;
@@ -538,7 +545,7 @@ namespace codeLess.Studio
             settings.Vendors = Vendors.Select(v => new SavedVendorEntry
             {
                 Id = v.Id,
-                ApiKey = v.ApiKey,
+                ApiKey = VendorReadiness.IsRymiq(v) ? "" : v.ApiKey,
                 BaseUrl = v.BaseUrl,
                 SelectedModel = v.SelectedModel
             }).ToList();
@@ -2204,18 +2211,30 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
             return CallByokVendorAsync(vendor, systemPrompt, userPrompt, temperature);
         }
 
-        public async Task<string> CallByokVendorAsync(
+        public Task<string> CallByokVendorAsync(
             ByokVendor vendor,
             string systemPrompt,
             string userPrompt,
             double temperature = 0.15
         )
         {
+            return CallByokVendorAsync(vendor, systemPrompt, userPrompt, temperature, CancellationToken.None);
+        }
+
+        /// <summary>As above; <paramref name="ct"/> abandons the call (aborts the HTTP request) when cancelled.</summary>
+        public async Task<string> CallByokVendorAsync(
+            ByokVendor vendor,
+            string systemPrompt,
+            string userPrompt,
+            double temperature,
+            CancellationToken ct
+        )
+        {
             var messages = new List<Dictionary<string, string>>
             {
                 new Dictionary<string, string> { { "role", "user" }, { "content", userPrompt } }
             };
-            return await CallByokVendorMultiTurnAsync(vendor, systemPrompt, messages, temperature);
+            return await CallByokVendorMultiTurnAsync(vendor, systemPrompt, messages, temperature, ct);
         }
 
         public int LastStreamingChunkCount { get; private set; }
@@ -2241,13 +2260,26 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
             return !NetworkLedger.OfflineMode || NetworkLedger.IsLoopback(GetVendorEndpoint(vendor));
         }
 
-        public async Task<string> CallByokVendorMultiTurnAsync(
+        public Task<string> CallByokVendorMultiTurnAsync(
             ByokVendor vendor,
             string systemPrompt,
             List<Dictionary<string, string>> conversationMessages,
             double temperature = 0.15
         )
         {
+            return CallByokVendorMultiTurnAsync(vendor, systemPrompt, conversationMessages, temperature, CancellationToken.None);
+        }
+
+        /// <summary>As above; <paramref name="ct"/> abandons the call (aborts the HTTP request, stops retries) when cancelled.</summary>
+        public async Task<string> CallByokVendorMultiTurnAsync(
+            ByokVendor vendor,
+            string systemPrompt,
+            List<Dictionary<string, string>> conversationMessages,
+            double temperature,
+            CancellationToken ct
+        )
+        {
+            ct.ThrowIfCancellationRequested();
             if (CustomModelResponder != null)
             {
                 if (IsCancellationRequested) return "";
@@ -2255,6 +2287,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                 while (!respTask.IsCompleted)
                 {
                     if (IsCancellationRequested) return "";
+                    ct.ThrowIfCancellationRequested();
                     await Task.WhenAny(respTask, Task.Delay(15)).ConfigureAwait(false);
                 }
                 if (IsCancellationRequested) return "";
@@ -2264,8 +2297,16 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
             if (vendor == null)
                 throw new Exception("NO_API_KEY");
 
+            // Rymiq AI (hosted, signed in): the account's short-lived access token is fetched right before each request and is
+            // only ever sent to the account's own server; BYOK keys are never sent there (LlmAgentEngine.Rymiq.cs).
+            bool isRymiq = VendorReadiness.IsRymiq(vendor);
+            RymiqAccountService rymiqAccount = isRymiq ? RymiqAccount : null;
+            string rymiqFeature = isRymiq ? ResolveRymiqFeature() : null;
+            if (isRymiq && !rymiqAccount.IsSignedIn)
+                throw RymiqApiException.NotSignedIn();
+
             bool isOllama = vendor.Id == "ollama";
-            if (!isOllama && (string.IsNullOrWhiteSpace(vendor.ApiKey) || vendor.ApiKey.Trim().Length < 5))
+            if (!isOllama && !isRymiq && !VendorReadiness.HasUsableApiKey(vendor))
             {
                 throw new Exception("NO_API_KEY");
             }
@@ -2286,19 +2327,34 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                 try {
                     ret = await ApiRetryHandler.ExecuteWithRetriesAsync(async () =>
                     {
-                return await Task.Run<string>(() =>
+                // Rymiq AI: the token and the server it belongs to are captured together; the request goes to that
+                // server only, and is dropped if the account switched servers in between (EnsureGrantCurrent).
+                RymiqAccessGrant rymiqGrant = null;
+                string rymiqBearer = null;
+                if (isRymiq)
                 {
+                    rymiqGrant = await rymiqAccount.GetAccessGrantAsync(false, ct).ConfigureAwait(false);
+                    rymiqBearer = rymiqGrant.Token;
+                }
+                Func<string> sendOnce = () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (isRymiq) rymiqAccount.EnsureGrantCurrent(rymiqGrant);
                     JavaScriptSerializer ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-                string endpoint = vendor.Id == "anthropic"
+                string endpoint = isRymiq
+                    ? rymiqGrant.VendorBaseUrl + "/chat/completions"
+                    : vendor.Id == "anthropic"
                     ? vendor.BaseUrl.TrimEnd('/') + "/messages"
                     : vendor.BaseUrl.TrimEnd('/') + "/chat/completions";
 
                 // Privacy choke point: Offline Mode refuses non-loopback providers (throws NetworkBlockedException with a
                 // user-facing message); otherwise the request is timed and its bytes counted as they stream.
                 NetworkRequestScope ledger = NetworkLedger.Begin(GetNetworkFeatureName(vendor), "POST", endpoint, NetworkLedger.OfflineAiMessage);
+                CancellationTokenRegistration abortOnCancel = default(CancellationTokenRegistration);
                 try
                 {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpoint);
+                if (ct.CanBeCanceled) abortOnCancel = ct.Register(() => { try { req.Abort(); } catch { } });
                 req.Method = "POST";
                 // Never follow redirects silently: the hop would bypass the Offline Mode check and the Network ledger, and
                 // would re-send the API key to wherever the endpoint points.
@@ -2351,11 +2407,13 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                 }
                 else
                 {
-                    if (!string.IsNullOrWhiteSpace(vendor.ApiKey))
+                    if (isRymiq)
+                        ApplyRymiqHeaders(req, rymiqBearer, rymiqFeature);
+                    else if (!string.IsNullOrWhiteSpace(vendor.ApiKey))
                         req.Headers["Authorization"] = "Bearer " + vendor.ApiKey.Trim();
 
                     reqObj = new Dictionary<string, object>();
-                    reqObj["model"] = vendor.SelectedModel;
+                    reqObj["model"] = isRymiq ? RymiqModels.NormalizeTier(vendor.SelectedModel) : vendor.SelectedModel;
                     reqObj["stream"] = EnableSseStreaming;
                     
                     if (!useNative) {
@@ -2372,7 +2430,9 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                         reqObj["tool_choice"] = "auto";
                     }
 
-                    if (!IsReasoningModelWithoutTemperature(vendor.SelectedModel))
+                    if (isRymiq)
+                        reqObj["temperature"] = Math.Max(0.0, Math.Min(1.0, temperature));
+                    else if (!IsReasoningModelWithoutTemperature(vendor.SelectedModel))
                         reqObj["temperature"] = temperature;
                 }
 
@@ -2473,6 +2533,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                         StringBuilder streamedText = new StringBuilder();
                         bool sawSseDataLine = false;
                         string streamErrorMessage = null;
+                        Dictionary<string, object> streamErrorEvt = null;
                         codeLess.Studio.OpenAiToolCallAccumulator httpOaiAcc = vendor.Id == "anthropic" ? null : new codeLess.Studio.OpenAiToolCallAccumulator();
                         codeLess.Studio.AnthropicToolCallAccumulator httpAnthAcc = vendor.Id == "anthropic" ? new codeLess.Studio.AnthropicToolCallAccumulator() : null;
 
@@ -2480,6 +2541,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                         while ((line = sr.ReadLine()) != null)
                         {
                             if (partOfTurn && IsCancellationRequested) { ledger.Note = "Cancelled by user"; break; }
+                            if (ct.IsCancellationRequested) { ledger.Note = "Cancelled"; throw new OperationCanceledException(ct); }
                             rawBuilder.AppendLine(line);
                             string trimmed = line.Trim();
                             if (trimmed.StartsWith("data:"))
@@ -2496,9 +2558,11 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                                         // Mid-stream provider errors (Anthropic "overloaded_error", OpenAI errors) used to be
                                         // ignored and the raw SSE transcript was shown as the assistant's reply.
                                         streamErrorMessage = ExtractProviderErrorMessage(evt);
+                                        streamErrorEvt = evt;
                                     }
                                     else if (evt != null)
                                     {
+                                        if (isRymiq && evt.ContainsKey("rymiq")) rymiqAccount.ReportRouteInfo(evt["rymiq"] as Dictionary<string, object>);
                                         if (httpAnthAcc != null) httpAnthAcc.Accumulate(evt);
                                         if (httpOaiAcc != null) httpOaiAcc.Accumulate(evt);
 
@@ -2547,6 +2611,20 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                             }
                         }
 
+                        if (isRymiq && streamErrorEvt != null && streamedText.Length == 0)
+                        {
+                            // Protocol §4: an SSE error chunk before any text is a request failure with the same codes as
+                            // HTTP; "internal" / "upstream_error" are transient (and never billed), so the retry loop retries them.
+                            Dictionary<string, object> sseErr = streamErrorEvt.ContainsKey("error") ? streamErrorEvt["error"] as Dictionary<string, object> : null;
+                            string sseCode = sseErr != null ? RymiqJson.GetString(sseErr, "code") : "";
+                            if (!string.IsNullOrEmpty(sseCode))
+                            {
+                                RymiqApiException sseEx = RymiqApiException.FromHttp(RymiqRealtimeClient.StatusForCode(sseCode),
+                                    RymiqJson.Serialize(streamErrorEvt), sseErr != null ? RymiqJson.GetString(sseErr, "retry_after") : null, rymiqGrant.BaseUrl);
+                                if (sseEx.IsSessionEnded) rymiqAccount.HandleSessionEnded(sseEx.Code, sseEx.Message);
+                                throw sseEx;
+                            }
+                        }
                         if (!string.IsNullOrEmpty(streamErrorMessage))
                         {
                             // Never hide a mid-stream failure behind a truncated partial answer.
@@ -2582,6 +2660,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                         string rawJson = rawBuilder.ToString().Trim();
                         var root = ser.Deserialize<Dictionary<string, object>>(rawJson);
                         if (root == null) return rawJson;
+                        if (isRymiq && root.ContainsKey("rymiq")) rymiqAccount.ReportRouteInfo(root["rymiq"] as Dictionary<string, object>);
 
                         if (root.ContainsKey("content") && root["content"] is ArrayList)
                         {
@@ -2641,7 +2720,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                         {
                             errBody = wex.Message ?? "";
                         }
-                        if (useNative && statusCode == 400 &&
+                        if (useNative && !isRymiq && statusCode == 400 &&
                             (errBody.IndexOf("tool", StringComparison.OrdinalIgnoreCase) >= 0 ||
                              errBody.IndexOf("function", StringComparison.OrdinalIgnoreCase) >= 0 ||
                              errBody.IndexOf("does not support", StringComparison.OrdinalIgnoreCase) >= 0))
@@ -2650,8 +2729,16 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                             if (OnAgentFeedStatus != null) OnAgentFeedStatus("Vendor rejected tools. Falling back to text mode...");
                             throw new Exception("NATIVE_FALLBACK");
                         }
+                        if (isRymiq)
+                        {
+                            // Protocol §4: clear messages (upgrade link, Economy fallback), never blind retries on 402/403/413.
+                            RymiqApiException rex = RymiqApiException.FromHttp(statusCode, errBody, wex.Response.Headers["Retry-After"], rymiqGrant.BaseUrl);
+                            if (rex.IsSessionEnded) rymiqAccount.HandleSessionEnded(rex.Code, rex.Message);
+                            throw rex;
+                        }
                         throw new Exception("Vendor HTTP Error " + statusPrefix + errBody, wex);
                     }
+                    if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
                     ledger.Fail(wex);
                     throw new Exception("Network/Endpoint Error (" + vendor.Name + "): " + wex.Message, wex);
                 }
@@ -2668,10 +2755,20 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                 }
                 finally
                 {
+                    abortOnCancel.Dispose();
                     ledger.Complete();
                 }
-                });
-            }, () => partOfTurn && IsCancellationRequested);
+                };
+                if (!isRymiq) return await Task.Run<string>(sendOnce).ConfigureAwait(false);
+                // 401 invalid_token / token_expired: refresh the access token once and retry once.
+                bool tokenRejected = false;
+                try { return await Task.Run<string>(sendOnce).ConfigureAwait(false); }
+                catch (RymiqApiException rex) { if (!rex.IsTokenRejected) throw; tokenRejected = true; }
+                if (tokenRejected) rymiqAccount.InvalidateAccessToken(rymiqBearer);
+                rymiqGrant = await rymiqAccount.GetAccessGrantAsync(false, ct).ConfigureAwait(false);
+                rymiqBearer = rymiqGrant.Token;
+                return await Task.Run<string>(sendOnce).ConfigureAwait(false);
+            }, () => partOfTurn && IsCancellationRequested, ct);
                 } catch (Exception ex) {
                     if (ex.Message == "NATIVE_FALLBACK") {
                         retryTextMode = true;
@@ -2701,16 +2798,23 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
         {
             if (buf == null || buf.CursorLine < 0 || buf.CursorLine >= buf.Lines.Count)
                 return null;
+            // Secret / excluded files are never sent to a model (same rule as InlineCompletionService).
+            if (InlineCompletionExclusions.GetReason(!string.IsNullOrEmpty(buf.FilePath) ? buf.FilePath : buf.FileName,
+                    _settings != null ? _settings.InlineCompletionExcludePatterns : null) != null)
+                return null;
 
             ByokVendor activeVendor = preferredVendor;
-            if (activeVendor == null || (activeVendor.Id != "ollama" && string.IsNullOrWhiteSpace(activeVendor.ApiKey)))
+            if (VendorReadiness.ShouldFallBackToOtherVendor(activeVendor))
             {
-                activeVendor = Vendors.FirstOrDefault(v => v.Id != "ollama" && !string.IsNullOrWhiteSpace(v.ApiKey) && v.ApiKey.Length >= 5);
+                activeVendor = Vendors.FirstOrDefault(v => v.Id != "ollama" && !VendorReadiness.IsRymiq(v) && VendorReadiness.HasUsableApiKey(v));
                 if (activeVendor == null && LocalOllamaDetected)
                     activeVendor = Vendors.FirstOrDefault(v => v.Id == "ollama");
             }
 
-            if (activeVendor == null || (activeVendor.Id != "ollama" && string.IsNullOrWhiteSpace(activeVendor.ApiKey)))
+            bool unusable = activeVendor == null || (VendorReadiness.IsRymiq(activeVendor)
+                ? !VendorReadiness.IsConfigured(activeVendor, RymiqAccount)
+                : (activeVendor.Id != "ollama" && string.IsNullOrWhiteSpace(activeVendor.ApiKey)));
+            if (unusable)
             {
                 return GenerateInlineGhostCompletion(buf);
             }
@@ -2719,28 +2823,12 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
 
             try
             {
-                int startL = Math.Max(0, buf.CursorLine - 20);
-                int endL = Math.Min(buf.Lines.Count - 1, buf.CursorLine + 10);
-                StringBuilder prefixSb = new StringBuilder();
-                for (int i = startL; i <= buf.CursorLine; i++)
-                {
-                    if (i == buf.CursorLine)
-                        prefixSb.Append((buf.Lines[i] ?? "").Substring(0, Math.Min((buf.Lines[i] ?? "").Length, buf.CursorCol)));
-                    else
-                        prefixSb.AppendLine(buf.Lines[i] ?? "");
-                }
-                StringBuilder suffixSb = new StringBuilder();
-                for (int i = buf.CursorLine + 1; i <= endL; i++)
-                    suffixSb.AppendLine(buf.Lines[i] ?? "");
-
-                string fimSys = "You are a low-latency FIM (Fill-In-the-Middle) code completion engine (Cursor Tab). Output ONLY the raw code completion to insert at <CURSOR> without markdown fences or prose.";
-                string fimUser = "<PRE>\n" + prefixSb.ToString() + "<CURSOR>\n</PRE>\n<SUF>\n" + suffixSb.ToString() + "</SUF>";
-
-                string raw = await CallByokVendorAsync(activeVendor, fimSys, fimUser, 0.05);
-                if (string.IsNullOrWhiteSpace(raw)) return GenerateInlineGhostCompletion(buf);
-                string cleaned = raw.Trim('\r', '\n');
-                Match fence = Regex.Match(cleaned, @"^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$");
-                if (fence.Success) cleaned = fence.Groups[1].Value;
+                bool rymiq = VendorReadiness.IsRymiq(activeVendor);
+                InlineCompletionContext ctx = InlineCompletionService.BuildContext(buf, buf.CursorLine, buf.CursorCol, null,
+                    rymiq ? InlineCompletionService.MaxPrefixChars : InlineCompletionService.ByokPrefixChars,
+                    rymiq ? InlineCompletionService.MaxSuffixChars : InlineCompletionService.ByokSuffixChars);
+                string raw = await RequestInlineCompletionRawAsync(activeVendor, ctx, null, CancellationToken.None).ConfigureAwait(false);
+                string cleaned = InlineCompletionService.PostProcess(raw, ctx);
                 return string.IsNullOrEmpty(cleaned) ? GenerateInlineGhostCompletion(buf) : cleaned;
             }
             catch
@@ -2817,9 +2905,9 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
             bool stagedThisTurn = false;
 
             ByokVendor activeVendor = preferredVendor;
-            if (activeVendor == null || (activeVendor.Id != "ollama" && string.IsNullOrWhiteSpace(activeVendor.ApiKey)))
+            if (VendorReadiness.ShouldFallBackToOtherVendor(activeVendor))
             {
-                ByokVendor configured = Vendors.FirstOrDefault(v => v.Id != "ollama" && !string.IsNullOrWhiteSpace(v.ApiKey) && v.ApiKey.Length >= 5);
+                ByokVendor configured = Vendors.FirstOrDefault(v => v.Id != "ollama" && !VendorReadiness.IsRymiq(v) && VendorReadiness.HasUsableApiKey(v));
                 if (configured != null) activeVendor = configured;
                 else if (LocalOllamaDetected) activeVendor = Vendors.FirstOrDefault(v => v.Id == "ollama");
             }
@@ -2871,6 +2959,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                 : harness.RecommendedTemp;
             result.HarnessUsed = harness.Name;
             _currentTurnVendor = activeVendor;
+            _currentTurnMode = mode ?? "";
             _currentTurnWorkspaceRoot = workspaceRoot ?? "";
 
             // Assemble Engineered Context
@@ -3354,7 +3443,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
 
                 sw.Stop();
                 result.AssistantReply = finalReply;
-                result.ProviderUsed = activeVendor != null ? (activeVendor.Name + " · " + activeVendor.SelectedModel) : "ScriptedMock";
+                result.ProviderUsed = activeVendor != null ? (activeVendor.Name + " · " + GetModelBadge(activeVendor)) : "ScriptedMock";
                 result.ElapsedMs = sw.ElapsedMilliseconds;
                 RecordHarnessTrace(result, mode, sysPrompt);
                 return result;
@@ -3368,6 +3457,17 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                     result.ToolCalls.Clear();
                     result.AssistantReply = ex.Message;
                     result.ProviderUsed = "Offline Mode";
+                    result.ElapsedMs = sw.ElapsedMilliseconds;
+                    RecordHarnessTrace(result, mode, sysPrompt);
+                    return result;
+                }
+                RymiqApiException rymiqError = ex as RymiqApiException;
+                if (rymiqError != null)
+                {
+                    result.ToolCalls.Clear();
+                    result.AssistantReply = rymiqError.Message;
+                    result.ProviderUsed = rymiqError.Code == "not_signed_in" ? "Rymiq AI (signed out)" : RymiqEndpoints.VendorName;
+                    result.RymiqError = rymiqError;
                     result.ElapsedMs = sw.ElapsedMilliseconds;
                     RecordHarnessTrace(result, mode, sysPrompt);
                     return result;
@@ -3801,6 +3901,7 @@ Coordinate atomic changes across multiple files using ### File: <path> followed 
                     child.Harnesses = this.Harnesses;
                     child.CustomModelResponder = this.CustomModelResponder;
                     child.NativeTransportOverride = this.NativeTransportOverride;
+                    child._rymiqAccount = this._rymiqAccount;
                     child.OnRequestToolApproval = this.OnRequestToolApproval;
                     child.DiagnosticsProvider = this.DiagnosticsProvider;
                     child.AgentTodos = this.AgentTodos;

@@ -69,6 +69,16 @@ namespace codeLess.Studio
         private static int GetDelayMs(Exception ex, int attempt)
         {
             int delay = -1;
+            // Rymiq AI errors are classified by the protocol: 402/403/413/401 and operator kill switches (503 tier_disabled …)
+            // are never retried; 429 waits for Retry-After.
+            RymiqApiException rex = ex as RymiqApiException ?? ex.InnerException as RymiqApiException;
+            if (rex != null)
+            {
+                if (!rex.IsRetryable) return -1;
+                delay = rex.RetryAfterMs;
+                if (delay < 0) delay = 2000 * (int)Math.Pow(2, attempt - 1);
+                return Math.Min(delay, 30000);
+            }
             var wex = ex as WebException ?? ex.InnerException as WebException;
             if (wex != null && wex.Response != null)
             {

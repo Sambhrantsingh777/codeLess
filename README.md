@@ -1,7 +1,7 @@
 # codeLess — Lightweight Native Agentic IDE & Multi-Harness Coding Workbench
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-3.4.2-0ea5e9.svg)](https://github.com/Sambhrantsingh777/codeLess/releases)
+[![Version](https://img.shields.io/badge/version-3.5.0-0ea5e9.svg)](https://github.com/Sambhrantsingh777/codeLess/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-10b981.svg)](#installation--building-from-source)
 [![BYOK](https://img.shields.io/badge/AI-100%25%20BYOK%20%26%20Local%20Ollama-8b5cf6.svg)](#opencode-derived-agent-harness--multi-profile-byok-providers)
 
@@ -113,6 +113,14 @@ Portions of the **codeLess** autonomous agent harness (`src/codeLess.Core/` and 
 
 ### 3. Supported BYOK Providers (Zero Lock-In)
 Connect API keys (via Preferences `Ctrl/Cmd+,` or standard environment variables) for **Anthropic Claude**, **OpenAI**, **Google Gemini**, **OpenRouter**, **DeepSeek**, **Groq LPU**, **Mistral / Codestral**, **xAI Grok**, **Ollama / LM Studio (`127.0.0.1:11434`)**, or any **Custom OpenAI-Compatible `/v1` Endpoint**.
+
+BYOK and local models are free and unlimited, need no account, and never pass through any codeLess server.
+
+### 4. Optional: Rymiq AI (signed-in, managed models)
+Prefer not to manage keys? Sign in to **Rymiq AI** (*Rymiq AI: Sign In* in the Command Palette, or the account icon in the activity bar) through your browser and pick a tier in the chat composer: **Economy**, **Balanced** or **High Thinking**. The service picks the model for each request and provides ghost-text autocomplete. Plans and usage are shown in the account panel and at [rymiqai.savatarr.com](https://rymiqai.savatarr.com/#ide). The client side is fully open source ([protocol](docs/RYMIQ_AI_PROTOCOL.md)); your session is kept in the macOS Keychain, Linux Secret Service, or DPAPI-encrypted storage on Windows.
+
+### Ghost-text autocomplete
+Inline suggestions appear as you type with any provider (BYOK, local Ollama, or Rymiq AI): `Tab` accepts, `Esc` dismisses, `Alt+\` / `⌥\` asks for one now, and *Toggle Inline Suggestions* turns them off. Settings → AI → Autocomplete chooses the model and delay.
 
 ---
 

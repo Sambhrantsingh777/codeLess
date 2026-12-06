@@ -160,6 +160,12 @@ namespace codeLess.Studio
         private static readonly Font AutocompleteBadgeFont = new Font("Consolas", 7.8f, FontStyle.Bold);
 
         public Func<EditorTabBuffer, System.Threading.Tasks.Task<string>> AsyncGhostCompletionProvider;
+        /// <summary>
+        /// Shared inline completion service (cache, type-through, skip rules, Rymiq AI / BYOK providers). When set it
+        /// replaces the heuristic ghost + <see cref="AsyncGhostCompletionProvider"/> timer: every edit asks it for a
+        /// suggestion, instant results show at once, async ones arrive on a worker thread and are re-validated.
+        /// </summary>
+        public InlineCompletionService InlineCompletions;
         private Timer ghostDebounceTimer;
         private int ghostRequestVersion = 0;
 
@@ -1802,6 +1808,12 @@ namespace codeLess.Studio
 
         public void LoadBuffer(EditorTabBuffer buffer)
         {
+            if (!ReferenceEquals(CurrentBuffer, buffer))
+            {
+                CancelInlineSuggestionRequest();
+                InlineSuggestionRules.Clear(CurrentBuffer);
+                InlineSuggestionRules.Clear(buffer);
+            }
             CurrentBuffer = buffer;
             if (WinFormsLargeFileHost.Sync(this, buffer)) return;
             autocompleteFrame.Visible = false;
@@ -2064,6 +2076,62 @@ namespace codeLess.Studio
         private System.Windows.Forms.Timer largeFileAstDebounceTimer;
         private EditorTabBuffer pendingAstBuffer;
 
+        /// <summary>Asks the inline completion service for a suggestion at the caret (instant type-through / cache, else debounced).</summary>
+        private void RequestInlineSuggestionWF()
+        {
+            EditorTabBuffer buf = CurrentBuffer;
+            InlineCompletionService svc = InlineCompletions;
+            if (buf == null || svc == null) return;
+            InlineSuggestionRules.Clear(buf);
+            if (!EnableGhostCompletions) { svc.Cancel(); return; }
+            InlineCompletionResult instant = null;
+            try
+            {
+                instant = svc.RequestCompletion(buf, delegate (InlineCompletionResult r) { PostToUiWF(delegate { ApplyInlineSuggestionWF(r); }); });
+            }
+            catch { }
+            if (instant != null) ApplyInlineSuggestionWF(instant);
+        }
+
+        private void ApplyInlineSuggestionWF(InlineCompletionResult r)
+        {
+            if (InlineCompletions == null || CurrentBuffer == null) return;
+            if (InlineSuggestionRules.TryApply(r, CurrentBuffer, InlineCompletions) && virtualCanvas != null)
+                virtualCanvas.Invalidate();
+        }
+
+        /// <summary>editor.action.inlineSuggest.trigger (Alt+\): asks now, bypassing the debounce. Returns the skip reason ("" = asked / shown).</summary>
+        public string TriggerInlineSuggestion()
+        {
+            InlineCompletionService svc = InlineCompletions;
+            if (svc == null) return "inline suggestions are not available";
+            if (CurrentBuffer == null) return "no editor";
+            svc.ResetCooldown();
+            int prev = svc.DebounceMsOverride;
+            svc.DebounceMsOverride = 0;
+            try { RequestInlineSuggestionWF(); }
+            finally { svc.DebounceMsOverride = prev; }
+            return IsInlineSuggestionVisible ? "" : (svc.LastSkipReason ?? "");
+        }
+
+        /// <summary>True while a ghost suggestion is shown at the caret (context key inlineSuggestionVisible).</summary>
+        public bool IsInlineSuggestionVisible
+        {
+            get { return CurrentBuffer != null && !string.IsNullOrEmpty(CurrentBuffer.GhostText) && CurrentBuffer.GhostLine == CurrentBuffer.CursorLine; }
+        }
+
+        /// <summary>Hides the suggestion and cancels the pending request (Esc, caret jump, buffer switch, focus loss).</summary>
+        public void HideInlineSuggestion()
+        {
+            if (InlineCompletions != null) InlineCompletions.Cancel();
+            if (InlineSuggestionRules.Clear(CurrentBuffer) && virtualCanvas != null) virtualCanvas.Invalidate();
+        }
+
+        internal void CancelInlineSuggestionRequest()
+        {
+            if (InlineCompletions != null) InlineCompletions.Cancel();
+        }
+
         /// <summary>Posts to the UI thread (dropped once the control is gone).</summary>
         private void PostToUiWF(Action a)
         {
@@ -2125,7 +2193,11 @@ namespace codeLess.Studio
             ghostRequestVersion++;
             if (ghostDebounceTimer != null) ghostDebounceTimer.Stop();
 
-            if (EnableGhostCompletions && !deferLargeAnalysis)
+            if (InlineCompletions != null)
+            {
+                RequestInlineSuggestionWF(); // the service applies its own skip rules (large files, selections, signed out ...)
+            }
+            else if (EnableGhostCompletions && !deferLargeAnalysis)
             {
                 string ghost = LlmHarnessAndAgentEngine.GenerateInlineGhostCompletion(CurrentBuffer);
                 CurrentBuffer.GhostText = ghost;
@@ -3906,7 +3978,7 @@ namespace codeLess.Studio
                             using (SolidBrush clearGhostBg = new SolidBrush(th.BgLineHighlight))
                                 g.FillRectangle(clearGhostBg, ghostX - 2, y + 1, Math.Max(10, codeAreaRight - ghostX), LineHeight - 2);
 
-                            TextRenderer.DrawText(g, firstGhostLine, italicFont, new Point(ghostX, y + 2), th.FgMuted, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                            TextRenderer.DrawText(g, firstGhostLine, italicFont, new Point(ghostX, y + 2), UiTokens.EditorGhostTextForeground(th), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                             int afterGhostX = ghostX + firstGhostLine.Length * CharWidth;
                             if (buf.CursorCol < fullLineText.Length)
                             {
@@ -3917,15 +3989,7 @@ namespace codeLess.Studio
                                     afterGhostX += suffixText.Length * CharWidth;
                                 }
                             }
-                            int badgeX = afterGhostX + 10;
-                            string pillTxt = ghostLines.Length > 1 ? string.Format("Tab (+{0}L)", ghostLines.Length - 1) : "Tab · Ctrl+Right";
-                            int pillW = Math.Min(116, TextRenderer.MeasureText(pillTxt, gutterFont).Width + 12);
-                            if (badgeX < codeAreaRight - pillW - 8)
-                            {
-                                using (SolidBrush pillB = new SolidBrush(th.BgElevated))
-                                    g.FillRectangle(pillB, badgeX, y + 2, pillW, LineHeight - 4);
-                                TextRenderer.DrawText(g, pillTxt, gutterFont, new Point(badgeX + 5, y + 3), th.AccentPrimary, TextFormatFlags.NoPadding);
-                            }
+                            // no "Tab to accept" pill: VS Code inline suggestions show only the ghost text
                         }
                     }
 
@@ -3976,7 +4040,7 @@ namespace codeLess.Studio
                         {
                             TextRenderer.DrawText(g, gLines[gi], italicFont,
                                 new Point(ghostBox.X + 10, ghostBox.Y + 3 + (gi - 1) * LineHeight),
-                                th.FgMuted, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                                UiTokens.EditorGhostTextForeground(th), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                         }
                     }
                 }
@@ -4572,6 +4636,7 @@ namespace codeLess.Studio
             buf.CursorLine = targetLine;
             buf.CursorCol = targetCol;
             if (clickRowEnd) { wfAffinityLine = targetLine; wfAffinityCol = targetCol; }
+            if (buf.GhostText != null) owner.CancelInlineSuggestionRequest();
             buf.GhostText = null;
             if (ColumnSelectionMode)
             {
@@ -6255,6 +6320,7 @@ namespace codeLess.Studio
                 ((e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown) && !e.Control))
             {
                 e.SuppressKeyPress = true;
+                if (buf.GhostText != null) owner.CancelInlineSuggestionRequest();
                 buf.GhostText = null;
                 bool hadPrimarySelection = buf.HasSelection();
                 wfMultiAutoClosed.Clear(); // VS Code forgets auto-closed pairs once the caret leaves
@@ -6466,6 +6532,7 @@ namespace codeLess.Studio
             }
             if (e.KeyCode == Keys.Escape)
             {
+                if (buf.GhostText != null) owner.CancelInlineSuggestionRequest();
                 buf.GhostText = null;
                 if (owner.IsFindBarVisible)
                     owner.HideFindBar();

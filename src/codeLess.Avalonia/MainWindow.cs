@@ -46,6 +46,7 @@ namespace codeLess.AvaloniaApp
             if (aiEngine == null)
             {
                 aiEngine = new LlmHarnessAndAgentEngine(settings);
+                if (rymiqAccountOverride != null) aiEngine.RymiqAccount = rymiqAccountOverride;
                 aiEngine.OnRequestToolApproval = RequestAgentToolApproval;
                 aiEngine.OnEnsureIndexed = EnsureWorkspaceIndexed;
                 aiEngine.DiagnosticsProvider = new LspDiagnosticsProvider();
@@ -587,7 +588,8 @@ namespace codeLess.AvaloniaApp
             AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
             InstallMenuKeyHooks(); // MainWindow.Menus.cs: Alt+Z / ⌥Z word wrap from anywhere, Option text-input suppression
             InitEditorSwitcher(); // Ctrl+Tab recently-used-editors picker (key-up of Ctrl commits)
-            InitUpdates(); // MainWindow.Updates.cs: Check for Updates → Downloading → Restart to Update
+            InitUpdates();
+            InitRymiq(); // MainWindow.Updates.cs: Check for Updates → Downloading → Restart to Update
 
             string startPath = initialPath;
 
@@ -1294,7 +1296,7 @@ namespace codeLess.AvaloniaApp
             AddActivityIcon(topStack, "extensions", "extensions", "Extensions (Ctrl+Shift+X)");
             AddActivityIcon(topStack, "harness", "harness", "AI Harness & BYOK Configuration");
 
-            AddActivityIcon(bottomStack, "account", "account", "Accounts & BYOK Providers", ShowByokAndHarnessModal);
+            AddActivityIcon(bottomStack, "account", "account", "Accounts & BYOK Providers", ShowRymiqAccountPanel);
             Button gearBtn = null;
             gearBtn = AddActivityIcon(bottomStack, "settings", "gear", "Manage / Settings (Ctrl+,)", () => OpenGearSettingsMenu(gearBtn));
 
@@ -1983,6 +1985,7 @@ namespace codeLess.AvaloniaApp
             var t = currentTheme;
             composerBorder.Background = WorkbenchStyles.B(UiTokens.InputBackground(t));
             composerBorder.BorderBrush = WorkbenchStyles.B(chatPromptInput != null && chatPromptInput.IsFocused ? UiTokens.FocusBorder(t) : UiTokens.InputBorder(t));
+            ApplyChatRymiqSignInBarTheme();
         }
 
         private void ApplyChatDockChromeTheme(StudioTheme t)
@@ -2224,7 +2227,7 @@ namespace codeLess.AvaloniaApp
             chatProviderCombo = new ComboBox
             {
                 ItemsSource = providers.Select(p => p.Name).ToList(),
-                SelectedIndex = Math.Max(0, providers.FindIndex(p => string.Equals(p.Name, settings.ActiveProvider, StringComparison.OrdinalIgnoreCase))),
+                SelectedIndex = Math.Max(0, ChatProviderIndex(providers.Select(p => p.Name).ToList())),
                 FontSize = UiTokens.FontSmall,
                 Height = 24,
                 MinHeight = 24,
@@ -2256,11 +2259,15 @@ namespace codeLess.AvaloniaApp
                 {
                     settings.ActiveProvider = chatProviderCombo.SelectedItem.ToString();
                     PopulateModelsForActiveProvider();
+                    RefreshChatRymiqSignInBar();
+                    UpdateRymiqStatusItem();
                     UpdateStatusBar();
                 }
             };
             chatModelCombo.SelectionChanged += (s, e) =>
             {
+                if (suppressChatModelChange) return;
+                if (chatModelCombo.SelectedItem is RymiqTierChoice tier) { OnRymiqTierPicked(tier); return; }
                 if (chatModelCombo.SelectedItem != null)
                 {
                     settings.ActiveModel = chatModelCombo.SelectedItem.ToString();
@@ -2275,6 +2282,7 @@ namespace codeLess.AvaloniaApp
             Grid.SetColumn(chatProviderCombo, 0); bottomRow.Children.Add(chatProviderCombo);
             Grid.SetColumn(chatModelCombo, 1); bottomRow.Children.Add(chatModelCombo);
             Grid.SetColumn(chatSendBtn, 2); bottomRow.Children.Add(chatSendBtn);
+            composerStack.Children.Add(BuildChatRymiqSignInBar()); // Rymiq AI selected while signed out
             composerStack.Children.Add(bottomRow);
 
             // VS Code chat input: one input-colored card (pills, prompt, toolbar) with a 1 px border that turns
@@ -2301,9 +2309,10 @@ namespace codeLess.AvaloniaApp
 
         private void PopulateModelsForActiveProvider()
         {
+            if (ActiveProviderIsRymiq) { PopulateRymiqTierPicker(); return; } // the three tiers, server labels
             var tpl = LlmHarnessAndAgentEngine.GetProviderTemplate(settings.ActiveProvider);
             var models = new List<string>(tpl.SuggestedModels ?? new[] { tpl.DefaultModel ?? "gpt-4o" });
-            if (!string.IsNullOrEmpty(settings.ActiveModel) && !models.Contains(settings.ActiveModel))
+            if (!string.IsNullOrEmpty(settings.ActiveModel) && !models.Contains(settings.ActiveModel) && !RymiqModels.IsTier(settings.ActiveModel))
                 models.Insert(0, settings.ActiveModel);
             chatModelCombo.ItemsSource = models;
             int idx = models.IndexOf(settings.ActiveModel);
@@ -2571,6 +2580,7 @@ namespace codeLess.AvaloniaApp
             rightRow.Children.Add(statusEolBtn);
             rightRow.Children.Add(statusLanguageBtn);
             rightRow.Children.Add(BuildNetworkStatusButton());
+            rightRow.Children.Add(BuildRymiqStatusItem()); // "Rymiq · Pro" when signed in
             rightRow.Children.Add(statusAiModelBtn);
             rightRow.Children.Add(statusNotificationsBellBtn);
             Grid.SetColumn(rightRow, 2);

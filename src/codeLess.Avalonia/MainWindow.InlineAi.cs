@@ -106,7 +106,8 @@ namespace codeLess.AvaloniaApp
             string reply;
             try
             {
-                reply = await Task.Run(() => EnsureAiEngine().CallByokVendorAsync(vendor, system, user, 0.1));
+                using (RymiqFeature.Use(RymiqFeature.InlineEdit)) // X-Rymiq-Feature when the provider is Rymiq AI
+                    reply = await Task.Run(() => EnsureAiEngine().CallByokVendorAsync(vendor, system, user, 0.1));
             }
             catch (Exception ex)
             {
@@ -167,7 +168,9 @@ namespace codeLess.AvaloniaApp
             string user = $"Current directory: {cwd}\nRequest: {prompt.Trim()}";
             try
             {
-                string reply = await Task.Run(() => EnsureAiEngine().CallByokVendorAsync(vendor, system, user, 0.0));
+                string reply;
+                using (RymiqFeature.Use(RymiqFeature.Other))
+                    reply = await Task.Run(() => EnsureAiEngine().CallByokVendorAsync(vendor, system, user, 0.0));
                 if (string.IsNullOrWhiteSpace(reply) || reply.StartsWith("Error:", StringComparison.Ordinal))
                     throw new Exception(string.IsNullOrWhiteSpace(reply) ? "empty response" : reply);
                 string cmd = ExtractFirstCodeBlock(reply);

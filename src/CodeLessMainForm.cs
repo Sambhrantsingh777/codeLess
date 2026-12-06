@@ -17,8 +17,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("Savatarr")]
 [assembly: AssemblyProduct("codeLess")]
 [assembly: AssemblyCopyright("Copyright © 2026 Savatarr. All rights reserved.")]
-[assembly: AssemblyVersion("3.4.2.0")]
-[assembly: AssemblyFileVersion("3.4.2.0")]
+[assembly: AssemblyVersion("3.5.0.0")]
+[assembly: AssemblyFileVersion("3.5.0.0")]
 
 namespace codeLess.Studio
 {
@@ -500,6 +500,7 @@ namespace codeLess.Studio
             });
 
             this.Shown += (s, e) => MaybeAutoCheckForUpdates();
+            this.Shown += (s, e) => InitRymiqWin(); // Rymiq AI account events + session restore (CodeLessMainForm.Rymiq.cs)
             this.Shown += (s, e) =>
             {
                 UpdateTelemetryBadges();
@@ -683,6 +684,8 @@ namespace codeLess.Studio
             ByokVendor v = (aiEngine != null && aiEngine.Vendors != null && vendorIdx >= 0 && vendorIdx < aiEngine.Vendors.Count)
                 ? aiEngine.Vendors[vendorIdx]
                 : (aiEngine != null && aiEngine.Vendors != null && aiEngine.Vendors.Count > 0 ? aiEngine.Vendors[0] : null);
+            if (v != null && VendorReadiness.IsRymiq(v))
+                return aiEngine.GetModelBadge(v); // server tier label ("Balanced")
             if (v != null && !string.IsNullOrWhiteSpace(v.SelectedModel))
                 return v.SelectedModel;
             return "claude-sonnet-4-6";
@@ -2437,6 +2440,7 @@ namespace codeLess.Studio
             statusUpdateItem = createStatusItem("", "", (ctrl) => OnUpdateStatusItemClicked()); // CodeLessMainForm.Updates.cs
             statusUpdateItem.Visible = false;
             statusBar.Controls.Add(statusUpdateItem);
+            statusBar.Controls.Add(CreateRymiqStatusItemWin(createStatusItem)); // "Rymiq · Pro" (CodeLessMainForm.Rymiq.cs)
 
             statusBar.Controls.AddRange(new Control[]
             {
@@ -2504,7 +2508,7 @@ namespace codeLess.Studio
             actArenaBtn.Click += (s, e) => OpenBestOfNDialogWin();
             actTermBtn.Click += (s, e) => ToggleBottomDockVisibility();
             actHomeBtn.Click += (s, e) => OpenWelcomeTab();
-            actAccountBtn.Click += (s, e) => OpenByokConfigurationDialog();
+            actAccountBtn.Click += (s, e) => ShowRymiqAccountWin(); // account window: Rymiq AI + link to BYOK providers
             actSettingsGearBtn.Click += (s, e) =>
             {
                 ContextMenuStrip gearMenu = CreateAutoDisposingContextMenu();
@@ -2735,6 +2739,7 @@ namespace codeLess.Studio
             {
                 statusNetworkItem,
                 statusUpdateItem,
+                statusRymiqItem,
                 statusRightLabel,
                 statusLspItem,
                 statusLangItem,
@@ -3519,13 +3524,8 @@ if __name__ == '__main__':
             };
             ctrl.OnUnhandledCtrlKChord += (keyData) => TryDispatchCtrlKSecondKey(keyData);
             ctrl.OnRenameSymbolRequested += (buf, sym) => PromptRenameSymbolInEditor(sym);
-            ctrl.AsyncGhostCompletionProvider = async (buf) =>
-            {
-                if (buf == null || aiEngine == null) return null;
-                int vIdx = quickVendorCombo != null ? Math.Max(0, quickVendorCombo.SelectedIndex) : 0;
-                ByokVendor v = (vIdx >= 0 && vIdx < aiEngine.Vendors.Count) ? aiEngine.Vendors[vIdx] : null;
-                return await aiEngine.RequestModelGhostCompletionAsync(v, buf);
-            };
+            // Inline suggestions: the shared service (Rymiq AI realtime / BYOK FIM, cache, type-through, skip rules)
+            ctrl.InlineCompletions = EnsureInlineCompletionsWin();
             ctrl.OnSendSelectionToAgentRequested += (buf) =>
             {
                 if (buf == null) return;
@@ -6529,7 +6529,9 @@ if __name__ == '__main__':
                     return "";
                 try
                 {
-                    string resp = await aiEngine.CallByokVendorAsync(
+                    string resp;
+                    using (RymiqFeature.Use(RymiqFeature.Other))
+                    resp = await aiEngine.CallByokVendorAsync(
                         v,
                         "You are a Windows PowerShell / CLI shell command generator. Output ONLY the executable shell command with no markdown fences and no explanation. Never output destructive git reset or rm commands unless explicitly asked.",
                         nlPrompt,
@@ -7331,7 +7333,10 @@ if __name__ == '__main__':
                     settings.Save();
                     UpdateTelemetryBadges();
                 }
+                RefreshQuickTierComboWin();
+                UpdateRymiqStatusItemWin();
             };
+            CreateQuickTierComboWin(); // Rymiq AI tiers, shown next to the provider picker (CodeLessMainForm.Rymiq.cs)
 
             quickHarnessCombo = new CodeLessDropdown
             {
@@ -7414,10 +7419,11 @@ if __name__ == '__main__':
 
             composerFooter.Controls.Add(composerModePillBtn);
             composerFooter.Controls.Add(quickVendorCombo);
+            composerFooter.Controls.Add(quickRymiqTierCombo);
             composerFooter.Controls.Add(quickHarnessCombo);
             composerFooter.Controls.Add(stopPromptBtn);
             composerFooter.Controls.Add(sendPromptBtn);
-            composerFooter.Resize += (s, e) =>
+            layoutComposerFooterWin = () =>
             {
                 int fw = composerFooter.Width;
                 int stopW = fw < 260 ? 58 : 64;
@@ -7431,7 +7437,9 @@ if __name__ == '__main__':
                 composerModePillBtn.Width = modeW;
                 quickVendorCombo.Location = new Point(modeW + 3, 3);
                 quickVendorCombo.Width = Math.Max(90, Math.Min(sendPromptBtn.Left, stopPromptBtn.Left) - (modeW + 6));
+                LayoutQuickTierComboWin();
             };
+            composerFooter.Resize += (s, e) => layoutComposerFooterWin();
 
             promptInputBox = new CodeLessDarkInputBox
             {
@@ -7830,7 +7838,7 @@ if __name__ == '__main__':
         {
             if (v == null) return false;
             if (v.Id == "ollama") return aiEngine != null && aiEngine.LocalOllamaDetected;
-            return !string.IsNullOrWhiteSpace(v.ApiKey) && v.ApiKey.Trim().Length >= 5;
+            return VendorReadiness.IsConfigured(v, aiEngine != null ? aiEngine.RymiqAccount : null);
         }
 
         public bool IsActiveVendorConfigured()
@@ -7850,7 +7858,7 @@ if __name__ == '__main__':
             for (int i = 0; i < aiEngine.Vendors.Count; i++)
             {
                 ByokVendor v = aiEngine.Vendors[i];
-                string modelName = !string.IsNullOrWhiteSpace(v.SelectedModel) ? v.SelectedModel : v.Name;
+                string modelName = VendorReadiness.IsRymiq(v) ? RymiqVendorItemText(v) : (!string.IsNullOrWhiteSpace(v.SelectedModel) ? v.SelectedModel : v.Name);
                 quickVendorCombo.Items.Add(modelName);
                 if (v.Id == settings.ActiveVendorId) selIdx = i;
             }
@@ -11033,6 +11041,7 @@ if __name__ == '__main__':
             }
             string prompt = (promptInputBox.Text ?? "").Trim();
             if (string.IsNullOrEmpty(prompt)) return;
+            if (InterceptRymiqSignedOutSendWin()) return; // Rymiq AI while signed out: keep the prompt, offer sign-in
             promptInputBox.Clear();
             atMentionPopupFrame.Visible = false;
             lastUserQuery = prompt;
@@ -11144,6 +11153,7 @@ if __name__ == '__main__':
                 {
                     PresentAgentTurnWin(turn, turnReq, turnTracker.TurnId, terminalChanges);
                     AppendTurnToChatAndTrace(turn, activeModelName);
+                    if (turn.RymiqError != null) ShowRymiqTurnErrorWin(turn.RymiqError, prompt);
                     if (turn.AssistantReply != null &&
                         (turn.AssistantReply.StartsWith("Vendor API Error", StringComparison.OrdinalIgnoreCase) ||
                          turn.AssistantReply.StartsWith("⚠️ Vendor API Error", StringComparison.OrdinalIgnoreCase)) &&
@@ -11595,6 +11605,7 @@ if __name__ == '__main__':
             if (ExecuteEditorNicetyCommand(cmdId)) return;
             if (ExecuteAgentTrustCommandWin(cmdId)) return;
             if (ExecuteWorkspaceTrustCommandWin(cmdId)) return;
+            if (ExecuteRymiqCommandWin(cmdId)) return;
             if (cmdId == "open_arena") OpenBestOfNDialogWin();
             else if (cmdId == "open_arch_map") OpenArchitectureGraphDialog();
             else if (cmdId == "open_checkpoints") OpenTimeTravelCheckpointsDialog();
@@ -11932,6 +11943,7 @@ if __name__ == '__main__':
                     RefreshQuickVendorCombo();
                     ApplySettingsToEditors();
                     ApplyParitySettingsWin();
+                    ApplyRymiqSettingsWin();
                     statusLeftLabel.Text = "Saved settings";
                 }
                 else
@@ -12769,6 +12781,16 @@ if __name__ == '__main__':
 
         public void ShowToastNotification(string title, string message, string actionText = null, Action onAction = null, int autoHideMs = 4500)
         {
+            ShowToastNotificationWithActions(title, message, actionText, onAction, null, null, autoHideMs);
+        }
+
+        private EventHandler toastActionHandler;
+        private EventHandler toastSecondaryHandler;
+        private Button toastSecondaryBtn;
+
+        /// <summary>Toast with up to two actions (primary accent + secondary). Previous click handlers are replaced, not accumulated.</summary>
+        public void ShowToastNotificationWithActions(string title, string message, string actionText, Action onAction, string secondaryText, Action onSecondary, int autoHideMs)
+        {
             if (toastNotificationPanel == null)
             {
                 toastNotificationPanel = new Panel
@@ -12822,7 +12844,18 @@ if __name__ == '__main__':
                     Visible = false
                 };
                 toastActionBtn.FlatAppearance.BorderSize = 0;
-                toastNotificationPanel.Controls.AddRange(new Control[] { toastTitleLabel, closeToastBtn, toastMessageLabel, toastActionBtn });
+                toastSecondaryBtn = new Button
+                {
+                    Text = "",
+                    Location = new Point(136, 66),
+                    Size = new Size(118, 22),
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 8.0f),
+                    Cursor = Cursors.Hand,
+                    Visible = false
+                };
+                toastSecondaryBtn.FlatAppearance.BorderSize = 1;
+                toastNotificationPanel.Controls.AddRange(new Control[] { toastTitleLabel, closeToastBtn, toastMessageLabel, toastActionBtn, toastSecondaryBtn });
                 this.Controls.Add(toastNotificationPanel);
             }
 
@@ -12839,21 +12872,40 @@ if __name__ == '__main__':
                 toastActionBtn.BackColor = t.AccentPrimary;
                 toastActionBtn.ForeColor = Color.White;
                 toastActionBtn.Visible = true;
+                toastActionBtn.Width = Math.Max(118, TextRenderer.MeasureText(actionText, toastActionBtn.Font).Width + 16);
                 toastNotificationPanel.Height = 96;
-                EventHandler clickHandler = null;
-                clickHandler = (s, e) =>
+                if (toastActionHandler != null) toastActionBtn.Click -= toastActionHandler;
+                toastActionHandler = (s, e) =>
                 {
-                    toastActionBtn.Click -= clickHandler;
                     HideToastNotification();
                     if (onAction != null) onAction();
                 };
-                toastActionBtn.Click += clickHandler;
+                toastActionBtn.Click += toastActionHandler;
             }
             else
             {
+                if (toastActionHandler != null) { toastActionBtn.Click -= toastActionHandler; toastActionHandler = null; }
                 toastActionBtn.Visible = false;
                 toastNotificationPanel.Height = 70;
             }
+            if (toastSecondaryHandler != null) { toastSecondaryBtn.Click -= toastSecondaryHandler; toastSecondaryHandler = null; }
+            if (!string.IsNullOrEmpty(actionText) && !string.IsNullOrEmpty(secondaryText))
+            {
+                toastSecondaryBtn.Text = secondaryText;
+                toastSecondaryBtn.BackColor = t.BgElevated;
+                toastSecondaryBtn.ForeColor = t.FgPrimary;
+                toastSecondaryBtn.FlatAppearance.BorderColor = t.BorderSubtle;
+                toastSecondaryBtn.Width = Math.Max(118, TextRenderer.MeasureText(secondaryText, toastSecondaryBtn.Font).Width + 16);
+                toastSecondaryBtn.Location = new Point(toastActionBtn.Right + 6, toastActionBtn.Top);
+                toastSecondaryBtn.Visible = true;
+                toastSecondaryHandler = (s, e) =>
+                {
+                    HideToastNotification();
+                    if (onSecondary != null) onSecondary();
+                };
+                toastSecondaryBtn.Click += toastSecondaryHandler;
+            }
+            else toastSecondaryBtn.Visible = false;
 
             toastNotificationPanel.Location = new Point(
                 Math.Max(16, this.ClientSize.Width - toastNotificationPanel.Width - 18),
@@ -12921,6 +12973,7 @@ if __name__ == '__main__':
                 if (key == "editorTextFocus" || key == "editorFocus") return form.editorControl != null && form.editorControl.ContainsFocus;
                 if (key == "terminalFocus") return form.IsTerminalFocusedForDebug();
                 if (key == "findWidgetVisible") return form.editorControl != null && form.editorControl.IsFindBarVisible;
+                if (key == "inlineSuggestionVisible") return form.IsInlineSuggestionVisibleWin;
                 if (key == "inQuickOpen") return false;
                 if (key == "explorerViewletFocus" || key == "filesExplorerFocus") return form.explorerTree != null && form.explorerTree.Focused;
                 if (key == "searchViewletFocus") return form.searchPanel != null && form.searchPanel.ContainsFocus;
@@ -12935,6 +12988,7 @@ if __name__ == '__main__':
             codeLess.Core.DefaultCommands.Register();
             keybindingsWin = new codeLess.Core.KeybindingManager(false);
             keybindingsWin.BindAction("workbench.action.showCommands", delegate { OpenCommandPalette(">"); });
+            BindRymiqKeybindingsWin(); // rymiq.* + editor.action.inlineSuggest.* (CodeLessMainForm.Rymiq.cs)
             keybindingsWin.BindAction("workbench.action.quickOpen", delegate { OpenCommandPalette(""); });
             keybindingsWin.BindAction("workbench.action.files.save", delegate { if (activeTab != null) SaveTabBufferUser(activeTab); });
             keybindingsWin.BindAction("workbench.action.files.saveAll", delegate { SaveAllDirtyFileBuffersWin(false); });

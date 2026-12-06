@@ -63,7 +63,7 @@ namespace codeLess.Studio
         {
             if (v == null) return false;
             if (v.Id == "ollama") return localOllamaDetected || !string.IsNullOrWhiteSpace(v.ApiKey);
-            return !string.IsNullOrWhiteSpace(v.ApiKey) && v.ApiKey.Trim().Length >= 5;
+            return VendorReadiness.IsConfigured(v);
         }
 
         /// <summary>

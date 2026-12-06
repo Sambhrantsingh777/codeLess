@@ -33,6 +33,8 @@ namespace codeLess.AvaloniaApp
             public Control Row;
             public string Haystack;
             public Section Section;
+            /// <summary>Extra visibility rule (e.g. rows that only apply to the selected provider).</summary>
+            public Func<bool> Condition;
         }
 
         private sealed class Section
@@ -78,7 +80,17 @@ namespace codeLess.AvaloniaApp
             }
         }
 
-        public static Control Build(StudioSettings settings, StudioTheme theme, Action<StudioSettings> onApplied, Action onClosed, Control workspaceTrustSection = null)
+        public const string ApiKeyRowName = "SettingsApiKeyRow";
+        public const string ModelRowName = "SettingsModelRow";
+        public const string RymiqAccountRowName = "SettingsRymiqAccountRow";
+        public const string RymiqTierComboName = "SettingsRymiqTierCombo";
+        public const string ProviderComboName = "SettingsProviderCombo";
+        public const string InlineSuggestCheckName = "SettingsInlineSuggestChk";
+        public const string AutocompleteModelBoxName = "SettingsAutocompleteModelBox";
+        public const string InlineDebounceBoxName = "SettingsInlineDebounceBox";
+        public const string InlineExcludeBoxName = "SettingsInlineExcludeBox";
+
+        public static Control Build(StudioSettings settings, StudioTheme theme, Action<StudioSettings> onApplied, Action onClosed, Control workspaceTrustSection = null, RymiqSettingsHooks rymiq = null)
         {
             var fg = AvaloniaColorHelper.ToBrush(theme.TextPrimary);
             var fg2 = AvaloniaColorHelper.ToBrush(theme.TextSecondary);
@@ -103,10 +115,10 @@ namespace codeLess.AvaloniaApp
                 return e;
             }
 
-            void AddRow(Control row, string text, string tip)
+            Entry AddRow(Control row, string text, string tip)
             {
                 current.Panel.Children.Add(row);
-                Register(row, text, tip);
+                return Register(row, text, tip);
             }
 
             TextBlock Wrapping(string text) => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = UiTokens.FontUi, VerticalAlignment = VerticalAlignment.Center };
@@ -140,7 +152,7 @@ namespace codeLess.AvaloniaApp
             }
 
             /// <summary>Label (wrapping, fixed column) + control; stacks the control under the label when narrow.</summary>
-            void AddLabeled(string label, Control control, string tip, string extraKeywords = null)
+            Entry AddLabeled(string label, Control control, string tip, string extraKeywords = null)
             {
                 var g = new Grid { ColumnDefinitions = new ColumnDefinitions("170,*") };
                 var l = Wrapping(label);
@@ -151,7 +163,7 @@ namespace codeLess.AvaloniaApp
                 control.VerticalAlignment = VerticalAlignment.Center;
                 g.Children.Add(control);
                 if (!string.IsNullOrEmpty(tip)) { ToolTip.SetTip(control, tip); ToolTip.SetTip(l, tip); }
-                AddRow(g, label + " " + (extraKeywords ?? ""), tip);
+                return AddRow(g, label + " " + (extraKeywords ?? ""), tip);
             }
 
             // ---------------------------------------------------------------- Appearance
@@ -266,7 +278,10 @@ namespace codeLess.AvaloniaApp
             int initProvIdx = providers.FindIndex(p =>
                 string.Equals(p.Name, settings.ActiveProvider, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(StudioSettings.NormalizeProviderId(p.Name), activeNormId, StringComparison.OrdinalIgnoreCase));
-            var providerCombo = new ComboBox { ItemsSource = providers.Select(p => p.Name).ToList(), SelectedIndex = Math.Max(0, initProvIdx), HorizontalAlignment = HorizontalAlignment.Stretch };
+            var providerCombo = new ComboBox { Name = ProviderComboName, ItemsSource = providers.Select(p => p.Name).ToList(), SelectedIndex = Math.Max(0, initProvIdx), HorizontalAlignment = HorizontalAlignment.Stretch };
+            bool RymiqSelected() => providerCombo.SelectedIndex >= 0 && providerCombo.SelectedIndex < providers.Count &&
+                string.Equals(StudioSettings.NormalizeProviderId(providers[providerCombo.SelectedIndex].Name), RymiqEndpoints.VendorId, StringComparison.OrdinalIgnoreCase);
+            Action refilter = null;
             var modelBox = new TextBox { Text = settings.ActiveModel ?? "", HorizontalAlignment = HorizontalAlignment.Stretch };
             var apiKeyBox = new TextBox { Text = settings.GetActiveApiKey() ?? "", PasswordChar = '•', Watermark = "sk-... (stored per provider)", HorizontalAlignment = HorizontalAlignment.Stretch };
             providerCombo.SelectionChanged += (s, e) =>
@@ -275,14 +290,91 @@ namespace codeLess.AvaloniaApp
                 {
                     var selectedProv = providers[providerCombo.SelectedIndex];
                     apiKeyBox.Text = settings.GetApiKeyForProvider(selectedProv.Name) ?? "";
-                    if (!string.IsNullOrWhiteSpace(selectedProv.DefaultModel)) modelBox.Text = selectedProv.DefaultModel;
+                    if (!string.IsNullOrWhiteSpace(selectedProv.DefaultModel) && !RymiqModels.IsTier(selectedProv.DefaultModel)) modelBox.Text = selectedProv.DefaultModel;
                 }
+                refilter?.Invoke();
             };
             BeginSection("AI Provider & BYOK");
             AddLabeled("Provider", providerCombo, "codeless.ai.provider", "ai byok llm " + string.Join(" ", providers.Select(p => p.Name)));
-            AddLabeled("Model", modelBox, "codeless.ai.model", "ai byok llm");
-            AddLabeled("API key", apiKeyBox, "Stored per provider in your settings file", "ai byok llm secret token");
+            var modelEntry = AddLabeled("Model", modelBox, "codeless.ai.model", "ai byok llm");
+            modelEntry.Row.Name = ModelRowName;
+            modelEntry.Condition = () => !RymiqSelected();
+            var keyEntry = AddLabeled("API key", apiKeyBox, "Stored per provider in your settings file", "ai byok llm secret token");
+            keyEntry.Row.Name = ApiKeyRowName;
+            keyEntry.Condition = () => !RymiqSelected(); // Rymiq AI signs in with a browser: no key, no base URL
+
+            // Rymiq AI: account (sign in / out; the code shows inline) and tier (server labels).
+            var rymiqStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = UiTokens.FontUi, VerticalAlignment = VerticalAlignment.Center, Foreground = fg };
+            var rymiqBtn = new Button { Name = "SettingsRymiqSignInBtn", Padding = new Thickness(10, 3), MinHeight = UiTokens.ControlHeight, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            var rymiqCancel = new Button { Content = "Cancel", Padding = new Thickness(10, 3), MinHeight = UiTokens.ControlHeight, VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+            WorkbenchStyles.StyleSecondaryButton(rymiqCancel, theme);
+            var rymiqAccountPanel = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            rymiqAccountPanel.Children.Add(rymiqStatus);
+            Grid.SetColumn(rymiqBtn, 1); rymiqAccountPanel.Children.Add(rymiqBtn);
+            Grid.SetColumn(rymiqCancel, 2); rymiqAccountPanel.Children.Add(rymiqCancel);
+            var tierCombo = new ComboBox { Name = RymiqTierComboName, HorizontalAlignment = HorizontalAlignment.Stretch };
+            bool rymiqSignedIn = false;
+            void RefreshRymiqRows()
+            {
+                var acct = rymiq?.Account;
+                var snap = acct?.GetSnapshot();
+                rymiqSignedIn = snap != null && snap.IsSignedIn;
+                rymiqCancel.IsVisible = false;
+                if (snap == null) { rymiqStatus.Text = "Not available"; rymiqBtn.IsVisible = false; }
+                else if (snap.IsSignedIn)
+                {
+                    string plan = string.IsNullOrEmpty(snap.PlanLabel) ? "" : " · " + snap.PlanLabel;
+                    rymiqStatus.Text = "Signed in as " + RymiqAccountView.AccountTitle(snap) + plan;
+                    rymiqBtn.Content = "Sign out";
+                    rymiqBtn.IsVisible = true;
+                    WorkbenchStyles.StyleSecondaryButton(rymiqBtn, theme);
+                }
+                else if (snap.State == RymiqAccountState.SigningIn)
+                {
+                    var p = acct.PendingSignInPrompt;
+                    rymiqStatus.Text = p == null || string.IsNullOrEmpty(p.UserCode) ? "Starting sign-in…" : "Confirm code " + RymiqAccountView.FormatUserCode(p.UserCode) + " in your browser";
+                    rymiqBtn.IsVisible = false;
+                    rymiqCancel.IsVisible = true;
+                }
+                else
+                {
+                    rymiqStatus.Text = string.IsNullOrEmpty(snap.Message) ? "Not signed in" : snap.Message;
+                    rymiqBtn.Content = RymiqAccountView.SignInButtonText;
+                    rymiqBtn.IsVisible = true;
+                    WorkbenchStyles.StylePrimaryButton(rymiqBtn, theme);
+                }
+                var choices = acct == null ? new List<RymiqTierChoice>() : RymiqAccountView.TierChoices(acct);
+                string keep = (tierCombo.SelectedItem as RymiqTierChoice)?.Id ?? rymiq?.CurrentTier ?? RymiqAccountView.CurrentTier(settings, settings.ActiveModel);
+                tierCombo.ItemsSource = choices;
+                int ti = RymiqAccountView.IndexOfTier(choices, keep);
+                tierCombo.SelectedIndex = ti >= 0 ? ti : Math.Max(0, RymiqAccountView.IndexOfTier(choices, RymiqModels.Balanced));
+            }
+            rymiqBtn.Click += (s, e) => { if (rymiqSignedIn) rymiq?.SignOut?.Invoke(); else rymiq?.SignIn?.Invoke(); RefreshRymiqRows(); };
+            rymiqCancel.Click += (s, e) => { rymiq?.CancelSignIn?.Invoke(); RefreshRymiqRows(); };
+            if (rymiq != null)
+            {
+                Action onChanged = () => RefreshRymiqRows();
+                rymiq.Changed += onChanged;
+                rymiqAccountPanel.DetachedFromVisualTree += (s, e) => rymiq.Changed -= onChanged;
+            }
+            RefreshRymiqRows();
+            var rymiqAccountEntry = AddLabeled("Rymiq AI account", rymiqAccountPanel, "Sign in with your browser; no API key needed", "rymiq ai account sign in sign out hosted");
+            rymiqAccountEntry.Row.Name = RymiqAccountRowName;
+            rymiqAccountEntry.Condition = RymiqSelected;
+            var tierEntry = AddLabeled("Model tier", tierCombo, "codeless.ai.model (Rymiq AI tiers; labels and availability come from your plan)", "rymiq ai model tier economy balanced thinking");
+            tierEntry.Condition = RymiqSelected;
             var nativeToolsChk = AddCheck("Use native tool calling when supported by the provider", settings.NativeToolCalling, "codeless.agent.nativeToolCalling");
+
+            // ---------------------------------------------------------------- Autocomplete (inline suggestions)
+            BeginSection("Autocomplete");
+            var ghostChk = AddCheck("Show inline suggestions (ghost text) while typing — Tab accepts, Esc dismisses", settings.EnableInlineGhostText, "editor.inlineSuggest.enabled");
+            ghostChk.Name = InlineSuggestCheckName;
+            var autocompleteModelBox = new TextBox { Name = AutocompleteModelBoxName, Text = settings.AutocompleteModel ?? "", Watermark = "Provider default", HorizontalAlignment = HorizontalAlignment.Stretch };
+            AddLabeled("Autocomplete model", autocompleteModelBox, "Model used for inline suggestions with your own keys (empty = the provider's default). Ignored for Rymiq AI.", "autocomplete inline suggestion ghost text model fim");
+            var debounceBox = new TextBox { Name = InlineDebounceBoxName, Text = settings.InlineCompletionDebounceMs.ToString(CultureInfo.InvariantCulture), Watermark = "0 = automatic", HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 120 };
+            AddLabeled("Suggestion delay (ms)", debounceBox, "Wait after typing before asking for a suggestion (0 = automatic, 0–5000)", "autocomplete inline suggestion debounce delay");
+            var excludeBox = new TextBox { Name = InlineExcludeBoxName, Text = settings.InlineCompletionExcludePatterns ?? "", Watermark = "e.g. *.secret, config/prod/**", HorizontalAlignment = HorizontalAlignment.Stretch };
+            AddLabeled("Excluded files", excludeBox, "Files never sent for inline suggestions (comma- or semicolon-separated globs). Secret files such as .env, *.pem, *.key and SSH keys are always excluded.", "autocomplete inline suggestion exclude excluded files secrets glob");
 
             // ---------------------------------------------------------------- search + chrome
             var noResults = new TextBlock
@@ -321,7 +413,7 @@ namespace codeLess.AvaloniaApp
                     foreach (var e in sec.Entries)
                     {
                         total++;
-                        bool match = terms.All(t => e.Haystack.Contains(t));
+                        bool match = terms.All(t => e.Haystack.Contains(t)) && (e.Condition == null || e.Condition());
                         e.Row.IsVisible = match;
                         if (match) { secShown++; shown++; }
                     }
@@ -333,6 +425,8 @@ namespace codeLess.AvaloniaApp
                 scroll.Offset = new Vector(0, 0);
             }
             search.TextChanged += (s, e) => ApplyFilter();
+            refilter = ApplyFilter;
+            ApplyFilter(); // provider-specific rows (API key vs Rymiq AI account)
 
             var saveBtn = new Button { Name = SaveName, Content = "Save & Apply", Padding = new Thickness(14, 4), MinHeight = UiTokens.ControlHeight, VerticalContentAlignment = VerticalAlignment.Center };
             WorkbenchStyles.StylePrimaryButton(saveBtn, theme);
@@ -376,9 +470,24 @@ namespace codeLess.AvaloniaApp
                 settings.ExcludedFolders = (excludedBox.Text ?? "").Trim();
                 if (providerCombo.SelectedIndex >= 0 && providerCombo.SelectedIndex < providers.Count)
                     settings.ActiveProvider = StudioSettings.NormalizeProviderId(providers[providerCombo.SelectedIndex].Name);
-                if (!string.IsNullOrWhiteSpace(modelBox.Text))
-                    settings.ActiveModel = modelBox.Text.Trim();
-                settings.SetApiKeyForProvider(settings.ActiveProvider, (apiKeyBox.Text ?? "").Trim());
+                if (RymiqSelected())
+                {
+                    var tc = tierCombo.SelectedItem as RymiqTierChoice;
+                    string tier = tc != null && tc.Available ? tc.Id : RymiqAccountView.CurrentTier(settings, settings.ActiveModel);
+                    settings.ActiveModel = tier;
+                    RymiqAccountView.RememberTier(settings, tier);
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(modelBox.Text) && !RymiqModels.IsTier(modelBox.Text.Trim()))
+                        settings.ActiveModel = modelBox.Text.Trim();
+                    settings.SetApiKeyForProvider(settings.ActiveProvider, (apiKeyBox.Text ?? "").Trim());
+                }
+                settings.EnableInlineGhostText = ghostChk.IsChecked == true;
+                settings.AutocompleteModel = (autocompleteModelBox.Text ?? "").Trim();
+                settings.InlineCompletionExcludePatterns = (excludeBox.Text ?? "").Trim();
+                if (int.TryParse((debounceBox.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dms) && dms >= 0 && dms <= 5000)
+                    settings.InlineCompletionDebounceMs = dms;
                 settings.NativeToolCalling = nativeToolsChk.IsChecked == true;
                 parity.Apply(settings);
                 onApplied?.Invoke(settings);
@@ -405,5 +514,18 @@ namespace codeLess.AvaloniaApp
             c.MinHeight = RowMinHeight;
             return c;
         }
+    }
+
+    /// <summary>What the Settings dialog needs for its Rymiq AI rows (provided by the window).</summary>
+    public sealed class RymiqSettingsHooks
+    {
+        public RymiqAccountService Account;
+        public string CurrentTier;
+        public Action SignIn;
+        public Action SignOut;
+        public Action CancelSignIn;
+        /// <summary>Raised (UI thread) when the account changed while the dialog is open.</summary>
+        public event Action Changed;
+        public void RaiseChanged() => Changed?.Invoke();
     }
 }

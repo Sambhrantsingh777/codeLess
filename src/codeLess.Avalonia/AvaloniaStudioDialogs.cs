@@ -1092,9 +1092,10 @@ namespace codeLess.AvaloniaApp
             StudioTheme theme,
             Action<StudioSettings> onApplied,
             Action onClosed,
-            Control workspaceTrustSection = null)
+            Control workspaceTrustSection = null,
+            RymiqSettingsHooks rymiq = null)
         {
-            return SettingsDialogView.Build(settings, theme, onApplied, onClosed, workspaceTrustSection);
+            return SettingsDialogView.Build(settings, theme, onApplied, onClosed, workspaceTrustSection, rymiq);
         }
 
         public static Control BuildKeyboardShortcutsView(StudioTheme theme, Action openJson, codeLess.Core.KeybindingManager manager)

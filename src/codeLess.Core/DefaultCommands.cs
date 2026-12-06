@@ -181,6 +181,14 @@ namespace codeLess.Core
             CommandRegistry.RegisterCommand(new CommandDefinition("workbench.action.editor.changeLanguageMode", "Change Language Mode", "Editor", "cmd+k m", "ctrl+k m", "ctrl+k m", ""));
             CommandRegistry.RegisterCommand(new CommandDefinition("markdown.showPreviewToSide", "Markdown: Open Preview to the Side", "Markdown", "cmd+k v", "ctrl+k v", "ctrl+k v", ""));
             CommandRegistry.RegisterCommand(new CommandDefinition("editor.action.inlineAiBar", "Inline AI Edit", "AI", "cmd+i", "ctrl+i", "ctrl+i", ""));
+            // Inline suggestions (ghost text), VS Code ids and defaults: Alt+\ / Option+\ triggers, Esc hides, toggle is unbound.
+            CommandRegistry.RegisterCommand(new CommandDefinition("editor.action.inlineSuggest.trigger", "Trigger Inline Suggestion", "Editor", "alt+\\", "alt+\\", "alt+\\", "editorTextFocus"));
+            CommandRegistry.RegisterCommand(new CommandDefinition("editor.action.inlineSuggest.hide", "Hide Inline Suggestion", "Editor", "escape", "escape", "escape", "inlineSuggestionVisible"));
+            CommandRegistry.RegisterCommand(new CommandDefinition("editor.action.inlineSuggest.toggle", "Toggle Inline Suggestions", "Preferences", "", "", "", ""));
+            // Rymiq AI account (optional hosted AI; BYOK keeps working signed out).
+            CommandRegistry.RegisterCommand(new CommandDefinition("rymiq.signIn", "Rymiq AI: Sign In", "Rymiq AI", "", "", "", ""));
+            CommandRegistry.RegisterCommand(new CommandDefinition("rymiq.signOut", "Rymiq AI: Sign Out", "Rymiq AI", "", "", "", ""));
+            CommandRegistry.RegisterCommand(new CommandDefinition("rymiq.showAccount", "Rymiq AI: Show Account", "Rymiq AI", "", "", "", ""));
         }
 
         public static string FormatKeybindingsMarkdown()

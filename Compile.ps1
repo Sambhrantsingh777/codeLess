@@ -181,6 +181,7 @@ $sourceFiles = @(
     "src\CodeLessMainForm.EditorSwitcher.cs",
     "src\CodeLessMainForm.IWorkbenchWindow.cs",
     "src\CodeLessMainForm.MultiWindowContext.cs",
+    "src\CodeLessMainForm.Rymiq.cs",
     "src\CodeLessMainForm.cs"
 )
 

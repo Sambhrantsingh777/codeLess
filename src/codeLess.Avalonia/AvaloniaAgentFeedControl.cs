@@ -42,6 +42,10 @@ namespace codeLess.AvaloniaApp
         public bool IsTurnReverted { get; set; }
         public BestOfNRun BestOfN { get; set; }
         public bool DetailsExpanded { get; set; }
+        /// <summary>Assistant text still streaming in (a lightweight card updated in place).</summary>
+        public bool IsStreaming { get; set; }
+        /// <summary>Extra buttons on an "error" card (Upgrade, Switch to Economy, Sign in ...); the first is primary.</summary>
+        public List<(string Label, Action Run)> Actions { get; set; }
     }
 
     public class AvaloniaAgentFeedControl : Grid
@@ -144,6 +148,73 @@ namespace codeLess.AvaloniaApp
             ScrollToBottom();
         }
 
+        private AvaloniaAgentFeedItem streamingItem;
+        private TextBlock streamingTextBlock;
+
+        /// <summary>Adds a streaming assistant card (text updated in place by <see cref="UpdateStreamingMessage"/>).</summary>
+        public void BeginStreamingMessage(AvaloniaAgentFeedItem item)
+        {
+            if (item == null) return;
+            item.IsStreaming = true;
+            streamingItem = item;
+            AddMessage(item);
+        }
+
+        /// <summary>Updates the streaming card's text without rebuilding the feed (~30 fps from the chat send loop).</summary>
+        public void UpdateStreamingMessage(AvaloniaAgentFeedItem item, string text)
+        {
+            if (item == null) return;
+            item.Content = text ?? "";
+            if (ReferenceEquals(item, streamingItem) && streamingTextBlock != null)
+            {
+                streamingTextBlock.Text = item.Content;
+                ScrollToBottom();
+            }
+            else if (Items.Contains(item))
+            {
+                RebuildVisualFeed();
+                ScrollToBottom();
+            }
+        }
+
+        /// <summary>Removes the streaming card (the finished reply is added as a regular assistant card).</summary>
+        public void EndStreamingMessage(AvaloniaAgentFeedItem item)
+        {
+            if (item == null) return;
+            item.IsStreaming = false;
+            if (ReferenceEquals(item, streamingItem)) { streamingItem = null; streamingTextBlock = null; }
+            if (Items.Remove(item)) RebuildVisualFeed();
+        }
+
+        private Control BuildStreamingCard(AvaloniaAgentFeedItem item, Color textPrimary, Color textSecondary, Color accent, Color borderCol)
+        {
+            var stack = new StackPanel { Spacing = 4 };
+            stack.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(item.ModelBadge) ? "Generating…" : item.ModelBadge + " · generating…",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(textSecondary)
+            });
+            var body = new SelectableTextBlock
+            {
+                Text = item.Content ?? "",
+                FontSize = 12.5,
+                Foreground = new SolidColorBrush(textPrimary),
+                TextWrapping = TextWrapping.Wrap
+            };
+            stack.Children.Add(body);
+            if (ReferenceEquals(item, streamingItem)) streamingTextBlock = body;
+            return new Border
+            {
+                Child = stack,
+                Padding = new Thickness(10, 8),
+                CornerRadius = new CornerRadius(6),
+                BorderBrush = new SolidColorBrush(borderCol),
+                BorderThickness = new Thickness(1),
+                Background = Brushes.Transparent
+            };
+        }
+
         public void ScrollToBottom()
         {
             scrollViewer.Offset = new Vector(0, 999999);
@@ -231,7 +302,11 @@ namespace codeLess.AvaloniaApp
                     continue;
                 }
 
-                if (string.Equals(item.Role, "user", StringComparison.OrdinalIgnoreCase))
+                if (item.IsStreaming)
+                {
+                    cardsStack.Children.Add(BuildStreamingCard(item, textPrimary, textSecondary, accent, borderCol));
+                }
+                else if (string.Equals(item.Role, "user", StringComparison.OrdinalIgnoreCase))
                 {
                     cardsStack.Children.Add(BuildUserCard(item, capturedIdx, isLight, textPrimary, textSecondary, accent, borderCol));
                 }
@@ -864,7 +939,23 @@ namespace codeLess.AvaloniaApp
                 HorizontalAlignment = HorizontalAlignment.Left
             };
             cfgBtn.Click += (s, e) => OpenSettingsRequested?.Invoke();
-            stack.Children.Add(cfgBtn);
+            if (item.Actions != null && item.Actions.Count > 0)
+            {
+                var row = new WrapPanel { Orientation = Orientation.Horizontal };
+                bool first = true;
+                foreach (var (label, run) in item.Actions)
+                {
+                    var act = run;
+                    var b = new Button { Content = label, FontSize = 11, Padding = new Thickness(10, 4), Margin = new Thickness(0, 0, 6, 4) };
+                    if (first) WorkbenchStyles.StylePrimaryButton(b, currentTheme); else WorkbenchStyles.StyleSecondaryButton(b, currentTheme);
+                    first = false;
+                    b.Click += (s, e) => act?.Invoke();
+                    row.Children.Add(b);
+                }
+                row.Children.Add(cfgBtn);
+                stack.Children.Add(row);
+            }
+            else stack.Children.Add(cfgBtn);
 
             return new Border
             {

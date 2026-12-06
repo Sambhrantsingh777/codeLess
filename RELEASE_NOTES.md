@@ -1,3 +1,20 @@
+# codeLess v3.5.0
+
+AI built in: ghost-text autocomplete for every provider, live-streaming chat on macOS and Linux, and optional signed-in Rymiq AI models. Bring-your-own-key and local models stay free, unlimited and account-free.
+
+## New
+
+- **Ghost-text autocomplete** (Windows, macOS, Linux): inline suggestions as you type, from any provider: your own API key, local Ollama / LM Studio, or Rymiq AI. Multi-line suggestions, `Tab` to accept (`Ctrl/Cmd+Right` for the next word on Windows), `Esc` to dismiss, and typing through a suggestion keeps the rest. `Alt+\` / `⌥\` asks for a suggestion immediately; *Toggle Inline Suggestions* turns them off. Results are cached, cancelled when you move on, and skipped where they would not help. Settings → AI → **Autocomplete** sets the model, delay and excluded files; secrets (`.env`, keys and certificates, SSH keys, credential files, codeLess's own settings) are never sent for suggestions.
+- **Rymiq AI** (optional): sign in through your browser (*Rymiq AI: Sign In*, or the account icon in the activity bar) and enter the code shown in codeLess. Then pick **Economy**, **Balanced** or **High Thinking** in the chat composer; the service chooses the model per request. The account panel shows your plan, credits and usage; the status bar shows `Rymiq · <plan>`. Your session is stored in the macOS Keychain, Windows (encrypted with DPAPI for your user account) or Linux Secret Service and renews itself. Errors explain themselves and offer **Upgrade** or **Switch to Economy**.
+- **Live chat streaming on macOS and Linux**: replies appear as they are written, as on Windows.
+- **Settings**: the Rymiq AI provider shows a sign-in row and tier picker instead of key fields.
+- New commands: *Rymiq AI: Sign In / Sign Out / Show Account*, *Trigger / Hide / Toggle Inline Suggestion(s)*.
+
+## Fixed
+
+- **False syntax and bracket errors**: valid ES modules, top-level `await` and React/JSX `.js` files are no longer reported as JavaScript syntax errors (which could block an agent's edits); Ruby (`%w()`, `%r{}`, `#{}` interpolation, heredocs, `=begin/=end`), PHP heredocs, Rust raw and multi-line strings, Java/Kotlin/Scala/Dart text blocks and TOML multi-line strings no longer produce bogus unmatched-bracket marks.
+- Notifications on Windows no longer stack up click handlers from earlier notifications.
+
 # codeLess v3.4.2
 
 A reliability release: dropped keystrokes on macOS, memory growth in long sessions, the automatic update check, and readability of accent colours.

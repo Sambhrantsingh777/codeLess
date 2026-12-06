@@ -288,6 +288,7 @@ namespace codeLess.AvaloniaApp
 
         public void LoadBuffer(EditorTabBuffer tab)
         {
+            OnInlineBufferSwitch(CurrentBuffer, tab);
             CurrentBuffer = tab;
             if (SyncLargeFileViewer(tab)) return;
             if (tab == null)
@@ -321,6 +322,7 @@ namespace codeLess.AvaloniaApp
 
         public void ShowWelcomeScreen()
         {
+            OnInlineBufferSwitch(CurrentBuffer, null);
             CurrentBuffer = null;
             SyncLargeFileViewer(null);
             ShowWelcomeView = true;
@@ -1615,6 +1617,7 @@ namespace codeLess.AvaloniaApp
                 RefreshBreadcrumbs(onlyIfChanged: true);
                 RefreshDiffBanner();
                 BufferModified?.Invoke(CurrentBuffer);
+                OnInlineBufferModified(); // AvaloniaEditorControl.InlineSuggest.cs
             }
         }
 
@@ -1624,6 +1627,7 @@ namespace codeLess.AvaloniaApp
             {
                 Canvas?.OnCaretMovedCheckState(CurrentBuffer);
                 RefreshBreadcrumbs(onlyIfChanged: true);
+                OnInlineCaretMoved(); // hides the ghost when the caret jumps away from it
                 CaretMoved?.Invoke(CurrentBuffer);
             }
         }
@@ -4450,6 +4454,7 @@ namespace codeLess.AvaloniaApp
                 if (e.Key == Key.Escape)
                 {
                     buf.GhostTextSuggestion = "";
+                    owner.OnInlineSuggestionDismissedByKey();
                     InvalidateVisual();
                     e.Handled = true;
                     return;
@@ -5577,21 +5582,9 @@ namespace codeLess.AvaloniaApp
 
                 bool isCaretRow = docLine == buf.CursorLine && vr.Row == caretRowIdx;
 
-                // Ghost text suggestion after the caret
+                // Inline suggestion (ghost text) at the caret: AvaloniaEditorCanvas.InlineSuggest.cs
                 if (isCaretRow && !string.IsNullOrEmpty(buf.GhostTextSuggestion))
-                {
-                    double gx = Math.Max(curX + (lineText.Length > 0 ? 8 : 0), RowColX(buf, vr, buf.CursorCol, codeBaseX));
-                    int nlIdx = buf.GhostTextSuggestion.IndexOf('\n');
-                    string firstGhostLine = nlIdx >= 0 ? buf.GhostTextSuggestion.Substring(0, nlIdx) : buf.GhostTextSuggestion;
-                    var gft = new FormattedText(
-                        firstGhostLine + "   [Tab to accept]",
-                        CultureInfo.InvariantCulture,
-                        FlowDirection.LeftToRight,
-                        fontItalic,
-                        FontSizePx,
-                        AvaloniaColorHelper.ToBrush(Theme.SyntaxComment));
-                    context.DrawText(gft, new Point(gx, y + (LineHeight - gft.Height) / 2.0));
-                }
+                    DrawInlineSuggestion(context, buf, vr, lineText, y, codeBaseX, codeAreaRight, fontRegular, fontItalic, bg, lineHighlight, gutterBg, rows, r, rowOffsetPx, textPrimary);
 
                 // IME caret geometry + in-progress composition (drawn even while the caret blink is off)
                 if (isCaretRow)

@@ -345,6 +345,7 @@ namespace codeLess.Studio
         {
             if (string.IsNullOrWhiteSpace(providerOrName)) return "anthropic";
             string s = providerOrName.Trim().ToLowerInvariant();
+            if (s.Contains("rymiq")) return RymiqEndpoints.VendorId;
             if (s.Contains("anthropic") || s.Contains("claude")) return "anthropic";
             if (s.Contains("openrouter")) return "openrouter";
             if (s.Contains("openai")) return "openai";

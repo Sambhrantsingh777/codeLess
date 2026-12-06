@@ -37,6 +37,7 @@ namespace codeLess.Studio
             c.MaxAgentIterations = MaxAgentIterations;
             c.AgentLoopTimeoutMs = AgentLoopTimeoutMs;
             c.HttpTimeoutMs = HttpTimeoutMs;
+            c._rymiqAccount = _rymiqAccount;
             c.DisableTerminalTool = true;
             return c;
         }
