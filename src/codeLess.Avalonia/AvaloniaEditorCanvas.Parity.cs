@@ -33,12 +33,12 @@ namespace codeLess.AvaloniaApp
     public partial class AvaloniaVirtualEditorCanvas
     {
         // VS Code merge colors: current = green, incoming = blue, common ancestor = gray.
-        private static readonly IBrush ConflictCurrentHeaderBg = new SolidColorBrush(Color.FromArgb(128, 64, 200, 174));
-        private static readonly IBrush ConflictCurrentBg = new SolidColorBrush(Color.FromArgb(51, 64, 200, 174));
-        private static readonly IBrush ConflictIncomingHeaderBg = new SolidColorBrush(Color.FromArgb(128, 64, 166, 255));
-        private static readonly IBrush ConflictIncomingBg = new SolidColorBrush(Color.FromArgb(51, 64, 166, 255));
-        private static readonly IBrush ConflictBaseHeaderBg = new SolidColorBrush(Color.FromArgb(102, 96, 96, 96));
-        private static readonly IBrush ConflictBaseBg = new SolidColorBrush(Color.FromArgb(41, 96, 96, 96));
+        private static readonly IBrush ConflictCurrentHeaderBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(128, 64, 200, 174));
+        private static readonly IBrush ConflictCurrentBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(51, 64, 200, 174));
+        private static readonly IBrush ConflictIncomingHeaderBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(128, 64, 166, 255));
+        private static readonly IBrush ConflictIncomingBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(51, 64, 166, 255));
+        private static readonly IBrush ConflictBaseHeaderBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(102, 96, 96, 96));
+        private static readonly IBrush ConflictBaseBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(41, 96, 96, 96));
 
         public static IBrush ConflictBrushFor(ConflictLineKind kind)
         {

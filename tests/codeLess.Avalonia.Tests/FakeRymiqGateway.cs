@@ -30,11 +30,11 @@ namespace codeLess.Avalonia.Tests
     /// </summary>
     internal sealed class FakeRymiqGateway : IDisposable
     {
-        private readonly HttpListener listener = new HttpListener();
+        private HttpListener listener;
         private readonly CancellationTokenSource cts = new CancellationTokenSource();
         private readonly object gate = new object();
         private readonly JavaScriptSerializer ser = new JavaScriptSerializer();
-        public readonly int Port;
+        public int Port { get; private set; }
 
         // auth state
         private readonly Dictionary<string, (string challenge, int polls, bool consumed, string device)> authRequests = new();
@@ -81,12 +81,19 @@ namespace codeLess.Avalonia.Tests
 
         public FakeRymiqGateway()
         {
-            var probe = new TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            Port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            probe.Stop();
-            listener.Prefixes.Add("http://127.0.0.1:" + Port + "/");
-            listener.Start();
+            // A free port is probed, released, then bound by HttpListener; another test can take it in between on a
+            // busy CI machine ("Address already in use"), so retry with a fresh port.
+            for (int attempt = 0; ; attempt++)
+            {
+                var probe = new TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                Port = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                var l = new HttpListener();
+                l.Prefixes.Add("http://127.0.0.1:" + Port + "/");
+                try { l.Start(); listener = l; break; }
+                catch (HttpListenerException) when (attempt < 20) { try { l.Close(); } catch { } }
+            }
             Task.Run(Loop);
         }
 

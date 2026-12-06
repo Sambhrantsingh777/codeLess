@@ -27,10 +27,10 @@ namespace codeLess.AvaloniaApp
 
     public partial class AvaloniaVirtualEditorCanvas
     {
-        private static readonly IBrush BpRed = new SolidColorBrush(Color.FromRgb(229, 20, 0));
-        private static readonly IBrush StoppedYellowBg = new SolidColorBrush(Color.FromArgb(70, 255, 213, 0));
-        private static readonly IBrush StoppedYellowBgLight = new SolidColorBrush(Color.FromArgb(90, 255, 230, 80));
-        private static readonly IBrush FocusedFrameGreenBg = new SolidColorBrush(Color.FromArgb(55, 122, 189, 122));
+        private static readonly IBrush BpRed = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromRgb(229, 20, 0));
+        private static readonly IBrush StoppedYellowBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(70, 255, 213, 0));
+        private static readonly IBrush StoppedYellowBgLight = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(90, 255, 230, 80));
+        private static readonly IBrush FocusedFrameGreenBg = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.FromArgb(55, 122, 189, 122));
 
         /// <summary>Translates a canvas point to a document position (hover / tooling). False over the gutter.</summary>
         public bool TryGetDocPositionAt(Point pt, out int line, out int col)
