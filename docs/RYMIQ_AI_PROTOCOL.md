@@ -37,7 +37,7 @@ IDE                                   API                                  Brows
 Request:
 ```json
 {"code_challenge": "<b64url sha256>", "code_challenge_method": "S256",
- "client": {"name": "codeLess", "version": "3.5.0", "platform": "macos-arm64", "device_name": "Sam's MacBook"}}
+ "client": {"name": "codeLess", "version": "3.5.0", "platform": "macos-arm64", "device_name": "My MacBook"}}
 ```
 Response 200:
 ```json

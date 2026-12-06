@@ -1,4 +1,6 @@
-# codeLess v3.5.0
+# codeLess v3.5.1
+
+> v3.5.0 was tagged but never published; this is the first 3.5 release.
 
 AI built in: ghost-text autocomplete for every provider, live-streaming chat on macOS and Linux, and optional signed-in Rymiq AI models. Bring-your-own-key and local models stay free, unlimited and account-free.
 
@@ -14,6 +16,8 @@ AI built in: ghost-text autocomplete for every provider, live-streaming chat on 
 
 - **False syntax and bracket errors**: valid ES modules, top-level `await` and React/JSX `.js` files are no longer reported as JavaScript syntax errors (which could block an agent's edits); Ruby (`%w()`, `%r{}`, `#{}` interpolation, heredocs, `=begin/=end`), PHP heredocs, Rust raw and multi-line strings, Java/Kotlin/Scala/Dart text blocks and TOML multi-line strings no longer produce bogus unmatched-bracket marks.
 - Notifications on Windows no longer stack up click handlers from earlier notifications.
+- **Auto Save (macOS / Linux)**: changing `files.autoSave` from the UI or Command Palette takes effect immediately (it could keep the previous mode until settings were reloaded), and a workspace that sets `"files.autoSave": "off"` is respected.
+- **Language server detection**: a server whose version check printed a lot to stderr on a slow machine could be reported as missing; the check now waits for its full output.
 
 # codeLess v3.4.2
 
