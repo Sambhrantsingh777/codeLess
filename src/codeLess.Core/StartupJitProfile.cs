@@ -23,6 +23,12 @@ namespace codeLess.Studio
         /// <summary>Starts profiling into &lt;<paramref name="settingsDir"/>&gt;/jit; returns the profile path, or null.</summary>
         public static string Start(string version, string settingsDir)
         {
+            return Start(version, settingsDir, true);
+        }
+
+        /// <summary><paramref name="startProfiling"/> = false only prepares the folder (tests: no process-wide JIT side effects).</summary>
+        public static string Start(string version, string settingsDir, bool startProfiling)
+        {
             try
             {
                 if (string.IsNullOrEmpty(settingsDir)) return null;
@@ -43,6 +49,7 @@ namespace codeLess.Studio
                 // ProfileOptimization is not part of .NET Standard 2.0; both apps run the net48 / net8.0 builds.
                 return null;
 #else
+                if (!startProfiling) return Path.Combine(dir, name);
                 System.Runtime.ProfileOptimization.SetProfileRoot(dir);
                 System.Runtime.ProfileOptimization.StartProfile(name);
                 Started = true;

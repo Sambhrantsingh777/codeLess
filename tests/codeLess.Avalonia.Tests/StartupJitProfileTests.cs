@@ -16,10 +16,10 @@ namespace codeLess.Avalonia.Tests
                 Directory.CreateDirectory(Path.Combine(dir, "jit"));
                 string stale = Path.Combine(dir, "jit", "startup-3.5.1.jitprofile");
                 File.WriteAllText(stale, "old");
-                string path = StartupJitProfile.Start("3.5.2", dir);
+                string path = StartupJitProfile.Start("3.5.2", dir, startProfiling: false);
                 Assert.Equal(Path.Combine(dir, "jit", "startup-3.5.2.jitprofile"), path);
                 Assert.False(File.Exists(stale)); // an update never replays the previous version's method list
-                Assert.Null(StartupJitProfile.Start("3.5.2", null));
+                Assert.Null(StartupJitProfile.Start("3.5.2", null, startProfiling: false));
             }
             finally
             {
