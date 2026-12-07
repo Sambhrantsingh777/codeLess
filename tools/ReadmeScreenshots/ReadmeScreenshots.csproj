@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Renders the README screenshots offscreen (Avalonia headless + Skia). Not part of codeLess.sln.
+       Run from the repo root: dotnet run (project tools/ReadmeScreenshots), optional args: outDir workspace -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\codeLess.Core\codeLess.Core.csproj" />
+    <ProjectReference Include="..\..\src\codeLess.Avalonia\codeLess.Avalonia.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="11.1.3" />
+    <PackageReference Include="Avalonia.Skia" Version="11.1.3" />
+  </ItemGroup>
+</Project>
