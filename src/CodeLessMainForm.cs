@@ -8480,6 +8480,9 @@ if __name__ == '__main__':
             int gen = ++workspaceLoadGeneration;
             IsWorkspaceLoading = true;
 
+            string previousRoot = workspaceRoot;
+            bool differentFolder = !string.IsNullOrEmpty(previousRoot) &&
+                !string.Equals(Path.GetFullPath(previousRoot).TrimEnd('\\', '/'), Path.GetFullPath(rootDir).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
             if (!keepCurrentTabs)
             {
                 // A different folder: its own remembered extra folders (VS Code-style), not the previous workspace's.
@@ -8491,7 +8494,8 @@ if __name__ == '__main__':
             if (lspController != null) lspController.SetWorkspaceRoot(rootDir);
             OnWorkspaceTrustFolderOpenedWin();
             terminalWorkingDir = rootDir;
-            FollowWorkspaceInTerminals(rootDir); // VS Code: terminals start in the newly opened folder
+            if (!keepCurrentTabs && differentFolder) StartFreshTerminalsIn(rootDir); // previous folder's shells end; one new shell here
+            else FollowWorkspaceInTerminals(rootDir); // adding / re-rooting folders: idle shells follow
             settings.AddRecentWorkspace(rootDir);
             RebuildOpenRecentSubMenu();
             editorControl.SetRecentWorkspaces(settings.RecentWorkspaces);
@@ -10450,6 +10454,43 @@ if __name__ == '__main__':
                 statusLeftLabel.Text = busy == 1
                     ? "A terminal is still running a command, so it stayed in the previous folder."
                     : busy + " terminals are still running commands, so they stayed in the previous folder.";
+        }
+
+        /// <summary>
+        /// Open Folder in the same window: like VS Code's window reload, every terminal of the previous folder ends
+        /// (running commands included, reported in the status bar) and, if any terminal was open, one fresh shell starts
+        /// in the new folder. Same behaviour as the macOS / Linux build.
+        /// </summary>
+        public void StartFreshTerminalsIn(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir) || !Directory.Exists(targetDir)) return;
+            string resolved = Path.GetFullPath(targetDir);
+            terminalWorkingDir = resolved;
+            int count = terminalSessions.Count;
+            bool panelWasVisible = bottomDockPanel != null && bottomDockPanel.Visible;
+            int running = 0;
+            if (isTerminalSplit) CloseSplitTerminalPane();
+            for (int i = count - 1; i >= 0; i--)
+            {
+                TerminalSessionState ts = terminalSessions[i];
+                try
+                {
+                    if (ts != null && ((ts.ConPtySession != null && !ts.ConPtySession.HasExited && !ts.ConPtySession.IsShellForegroundIdle()) ||
+                                       (ts.ActiveProcess != null && !ts.ActiveProcess.HasExited)))
+                        running++;
+                }
+                catch { }
+                KillTerminalSession(i);
+            }
+            if (count > 0)
+            {
+                CreateNewTerminalSession(null, null, resolved);
+                if (bottomDockPanel != null) bottomDockPanel.Visible = panelWasVisible;
+            }
+            if (running > 0 && statusLeftLabel != null)
+                statusLeftLabel.Text = running == 1
+                    ? "Stopped a command that was still running in the previous folder's terminal."
+                    : "Stopped " + running + " commands that were still running in the previous folder's terminals.";
         }
 
         public void SyncTerminalsToWorkingDirectory(string targetDir)

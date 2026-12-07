@@ -1029,6 +1029,12 @@ namespace codeLess.AvaloniaApp
         public void CloseAllTabs()
         {
             if (!ConfirmSaveOrDiscardDirtyTabs(openTabs, CloseAllTabs)) return;
+            CloseAllTabsAfterConfirm();
+        }
+
+        /// <summary>Closes every editor tab; the caller already asked about unsaved changes.</summary>
+        private void CloseAllTabsAfterConfirm()
+        {
             var closing = openTabs.ToList();
             openTabs.Clear();
             editorMru.Clear();

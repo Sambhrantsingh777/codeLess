@@ -53,6 +53,40 @@ namespace codeLess.AvaloniaApp
                     : $"{busy} terminals are still running commands, so they stayed in the previous folder.");
         }
 
+        /// <summary>
+        /// Open Folder in the same window: like VS Code's window reload, every terminal of the previous folder ends
+        /// (running commands included, reported in the status bar) and, if any terminal was open, one fresh shell starts
+        /// in the new folder with its own environment.
+        /// </summary>
+        private void StartFreshTerminalsIn(string root)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
+            LastTerminalFollowTarget = root;
+            var old = terminalSessions.ToList();
+            int running = 0;
+            foreach (var t in old)
+            {
+                if (t == null) continue;
+                try
+                {
+                    bool idle = TerminalIdleOverride != null ? TerminalIdleOverride(t)
+                        : (t.Control?.Session == null || t.Control.Session.HasExited || t.Control.Session.IsShellForegroundIdle());
+                    if (!idle) running++;
+                }
+                catch { }
+                KillTerminalSession(t);
+            }
+            if (old.Count > 0)
+            {
+                var fresh = CreateNewTerminalSession(null, root);
+                if (fresh != null) ActivateTerminalSession(fresh);
+            }
+            if (running > 0)
+                SetStatusMessage(running == 1
+                    ? "Stopped a command that was still running in the previous folder's terminal."
+                    : $"Stopped {running} commands that were still running in the previous folder's terminals.");
+        }
+
         private void RestartTerminalIn(TerminalSessionEntry t, string dir)
         {
             var ctrl = t.Control;

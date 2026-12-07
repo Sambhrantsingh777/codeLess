@@ -83,25 +83,48 @@ namespace codeLess.Avalonia.Tests
         }
 
         [AvaloniaFact]
-        public void Open_Folder_Moves_Idle_Terminals_And_Leaves_Busy_Ones()
+        public void Open_Folder_In_Same_Window_Closes_Files_And_Starts_One_Fresh_Terminal()
         {
             string a = Sub("first"), b = Sub("second");
+            string fa = Path.Combine(a, "a.txt"); File.WriteAllText(fa, "a\n");
+            string outside = Path.Combine(Sub("loose"), "loose.txt"); File.WriteAllText(outside, "x\n");
             var w = new MainWindow(a);
             w.Show();
             try
             {
-                int before = w.TerminalSessions.Count;
+                w.OpenFileInTab(fa, preview: false);
+                w.OpenFileInTab(outside, preview: false);
                 var idle = w.CreateNewTerminalSession();
                 var busy = w.CreateNewTerminalSession();
                 Assert.Equal(a, idle.Control.WorkingDirectory);
                 w.TerminalIdleOverride = t => !ReferenceEquals(t, busy);
-                w.LoadWorkspace(b);
-                Assert.Equal(b, idle.Control.WorkingDirectory);
-                Assert.Equal(a, busy.Control.WorkingDirectory);
-                Assert.Equal(before + 2, w.TerminalSessions.Count); // nothing was closed
 
-                var fresh = w.CreateNewTerminalSession();
-                Assert.Equal(b, fresh.Control.WorkingDirectory);
+                w.LoadWorkspace(b);
+
+                Assert.Empty(w.OpenTabs.Where(t => !string.IsNullOrEmpty(t.FilePath))); // every file of the old window closed
+                Assert.DoesNotContain(idle, w.TerminalSessions);
+                Assert.DoesNotContain(busy, w.TerminalSessions); // running commands end too (reported in the status bar)
+                Assert.Single(w.TerminalSessions);
+                Assert.Equal(b, w.TerminalSessions[0].Control.WorkingDirectory);
+                Assert.Equal(b, w.LastTerminalFollowTarget);
+            }
+            finally { w.SuppressUnsavedPrompts = true; w.Close(); }
+        }
+
+        [AvaloniaFact]
+        public void Adding_A_Folder_Keeps_Files_And_Terminals()
+        {
+            string a = Sub("keep1"), b = Sub("keep2");
+            string fa = Path.Combine(a, "a.txt"); File.WriteAllText(fa, "a\n");
+            var w = new MainWindow(a);
+            w.Show();
+            try
+            {
+                var tab = w.OpenFileInTab(fa, preview: false);
+                var term = w.CreateNewTerminalSession();
+                w.LoadWorkspace(a, keepCurrentTabs: true); // multi-root add / re-root path
+                Assert.Contains(tab, w.OpenTabs);
+                Assert.Contains(term, w.TerminalSessions);
             }
             finally { w.SuppressUnsavedPrompts = true; w.Close(); }
         }

@@ -2816,8 +2816,14 @@ namespace codeLess.AvaloniaApp
 
             sidebarProgressBar.StartProgress();
             string newRoot = Path.GetFullPath(rootDir);
+            string previousRoot = workspaceRoot;
+            bool differentFolder = !string.IsNullOrEmpty(previousRoot) &&
+                !string.Equals(LspText.PathKey(previousRoot.TrimEnd('/', '\\')), LspText.PathKey(newRoot.TrimEnd('/', '\\')), PathKeyComparison);
             if (!keepCurrentTabs)
             {
+                // Open Folder in the same window starts clean, like VS Code reloading the window: the previous folder's
+                // editors close (unsaved changes were handled just above).
+                CloseAllTabsAfterConfirm();
                 // A different folder: its own remembered extra folders, not the previous workspace's.
                 additionalWorkspaceFolders.Clear();
                 additionalWorkspaceFolders.AddRange(WorkspaceFolders.Load(settings, newRoot));
@@ -2830,7 +2836,8 @@ namespace codeLess.AvaloniaApp
             OnDebugWorkspaceChanged();
             LspOnWorkspaceChanged();
             OnWorkspaceTrustFolderOpened();
-            FollowWorkspaceInTerminals(workspaceRoot); // VS Code: terminals start in the newly opened folder
+            if (!keepCurrentTabs && differentFolder) StartFreshTerminalsIn(workspaceRoot); // previous folder's shells end; one new shell here
+            else FollowWorkspaceInTerminals(workspaceRoot); // adding / re-rooting folders: idle shells follow
 
             string folderName = Path.GetFileName(workspaceRoot.TrimEnd('\\', '/'));
             if (string.IsNullOrEmpty(folderName)) folderName = workspaceRoot;
