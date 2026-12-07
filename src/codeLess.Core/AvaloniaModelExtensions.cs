@@ -535,7 +535,7 @@ namespace codeLess.Studio
                         if (raw.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                             return raw.Substring(prefix.Length).Trim();
                         if (raw.Length >= 7)
-                            return raw.Substring(0, 7);
+                            return GitCli.ShortHash(raw); // same length as the branch-status path, or the label flips
                         break;
                     }
                     var parent = Directory.GetParent(cur);

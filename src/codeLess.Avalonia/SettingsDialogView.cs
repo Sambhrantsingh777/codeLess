@@ -369,8 +369,8 @@ namespace codeLess.AvaloniaApp
             BeginSection("Autocomplete");
             var ghostChk = AddCheck("Show inline suggestions (ghost text) while typing — Tab accepts, Esc dismisses", settings.EnableInlineGhostText, "editor.inlineSuggest.enabled");
             ghostChk.Name = InlineSuggestCheckName;
-            var autocompleteModelBox = new TextBox { Name = AutocompleteModelBoxName, Text = settings.AutocompleteModel ?? "", Watermark = "Provider default", HorizontalAlignment = HorizontalAlignment.Stretch };
-            AddLabeled("Autocomplete model", autocompleteModelBox, "Model used for inline suggestions with your own keys (empty = the provider's default). Ignored for Rymiq AI.", "autocomplete inline suggestion ghost text model fim");
+            var autocompleteModelBox = new TextBox { Name = AutocompleteModelBoxName, Text = settings.AutocompleteModel ?? "", Watermark = "Empty = Rymiq AI when signed in, else provider default", HorizontalAlignment = HorizontalAlignment.Stretch };
+            AddLabeled("Autocomplete model", autocompleteModelBox, "Signed in to Rymiq AI, suggestions come from Rymiq AI whatever the chat provider. Set a model here to use your own key instead (empty = Rymiq AI, or the provider's default).", "autocomplete inline suggestion ghost text model fim");
             var debounceBox = new TextBox { Name = InlineDebounceBoxName, Text = settings.InlineCompletionDebounceMs.ToString(CultureInfo.InvariantCulture), Watermark = "0 = automatic", HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 120 };
             AddLabeled("Suggestion delay (ms)", debounceBox, "Wait after typing before asking for a suggestion (0 = automatic, 0–5000)", "autocomplete inline suggestion debounce delay");
             var excludeBox = new TextBox { Name = InlineExcludeBoxName, Text = settings.InlineCompletionExcludePatterns ?? "", Watermark = "e.g. *.secret, config/prod/**", HorizontalAlignment = HorizontalAlignment.Stretch };

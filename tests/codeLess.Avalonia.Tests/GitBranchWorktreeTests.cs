@@ -40,5 +40,25 @@ namespace codeLess.Avalonia.Tests
                 try { Directory.Delete(root, true); } catch { }
             }
         }
+
+        [Fact]
+        public void GetGitBranch_DetachedHead_UsesTheSameShortHashAsBranchStatus()
+        {
+            // The fast reader used 7 chars and the branch-status path 8, so the status bar flipped between them.
+            string root = Path.Combine(Path.GetTempPath(), "codeLess_det_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Git(root, "init -q -b main");
+                Git(root, "-c user.email=t@t -c user.name=t commit -q --allow-empty -m init");
+                Git(root, "checkout -q --detach");
+                string oid = File.ReadAllText(Path.Combine(root, ".git", "HEAD")).Trim();
+                Assert.Equal(GitCli.ShortHash(oid), LlmHarnessAndAgentEngine.GetGitBranch(root));
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
     }
 }

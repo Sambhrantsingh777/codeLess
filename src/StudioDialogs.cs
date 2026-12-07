@@ -2974,7 +2974,7 @@ namespace codeLess.Studio
             {
                 Location = new Point(240, y),
                 Size = new Size(425, 26),
-                Placeholder = "Provider default (ignored for Rymiq AI)",
+                Placeholder = "Empty = Rymiq AI when signed in, else provider default",
                 Text = settings.AutocompleteModel ?? "",
                 Font = new Font("Consolas", 9.0f)
             };

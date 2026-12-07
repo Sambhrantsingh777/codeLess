@@ -1124,7 +1124,7 @@ namespace codeLess.Studio
                 const string refPrefix = "ref: refs/heads/";
                 if (headRaw.StartsWith(refPrefix, StringComparison.OrdinalIgnoreCase))
                     return headRaw.Substring(refPrefix.Length).Trim();
-                if (headRaw.Length >= 7) return headRaw.Substring(0, 7);
+                if (headRaw.Length >= 7) return GitCli.ShortHash(headRaw);
             }
             catch { }
             return null;

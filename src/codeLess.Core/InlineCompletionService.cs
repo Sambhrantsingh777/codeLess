@@ -137,6 +137,32 @@ namespace codeLess.Studio
             Cancel();
         }
 
+        /// <summary>
+        /// The provider autocomplete actually uses. Like Copilot in VS Code it does not follow the chat's provider picker:
+        /// signed in to Rymiq AI, suggestions come from Rymiq AI, unless a BYOK autocomplete model is set
+        /// (<see cref="IdePersistentSettings.AutocompleteModel"/>) and the active provider can serve it. Otherwise the active
+        /// provider. Before this, a chat provider without a key (e.g. Anthropic with no key) silently blocked every suggestion
+        /// even while signed in.
+        /// </summary>
+        public ByokVendor ResolveVendor(ByokVendor active)
+        {
+            if (VendorReadiness.IsRymiq(active)) return active;
+            bool byokChosen = settings != null && !string.IsNullOrWhiteSpace(settings.AutocompleteModel);
+            if (byokChosen && IsByokReady(active)) return active;
+            RymiqAccountService a = Account;
+            if (a == null || !a.IsSignedIn || engine == null || engine.Vendors == null) return active;
+            foreach (ByokVendor v in engine.Vendors)
+                if (VendorReadiness.IsRymiq(v)) return v;
+            return active;
+        }
+
+        private bool IsByokReady(ByokVendor v)
+        {
+            if (v == null) return false;
+            if (v.Id == "ollama") return (engine != null && engine.LocalOllamaDetected) || !string.IsNullOrWhiteSpace(v.ApiKey);
+            return VendorReadiness.HasUsableApiKey(v);
+        }
+
         /// <summary>Debounce for <paramref name="vendor"/>: override, then the setting, then 120 ms (Rymiq AI) / 260 ms (BYOK).</summary>
         public int GetDebounceMs(ByokVendor vendor)
         {
@@ -169,6 +195,7 @@ namespace codeLess.Studio
 
             ByokVendor vendor = null;
             try { Func<ByokVendor> f = ActiveVendorProvider; if (f != null) vendor = f(); } catch { }
+            vendor = ResolveVendor(vendor);
             string reason = disposed ? "disposed" : GetSkipReason(buf, vendor);
             bool paused = false;
             if (reason == null && DateTime.UtcNow < CooldownUntilUtc) { lock (gate) reason = cooldownReason; paused = true; }

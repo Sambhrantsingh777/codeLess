@@ -309,5 +309,54 @@ namespace codeLess.Avalonia.Tests
             Assert.Equal("ws", account.Realtime.LastTransport);
             account.Realtime.Disconnect();
         }
-    }
+    
+        [Fact]
+        public async Task SignedIn_ChatProviderWithoutKey_AutocompleteStillUsesRymiq()
+        {
+            // The reported bug: chat provider = Anthropic with no key, signed in to Rymiq -> no suggestion ever appeared.
+            using var gw = new FakeRymiqGateway();
+            var account = await RymiqTestUtil.SignedInAccount(gw, dir);
+            var settings = new IdePersistentSettings();
+            var engine = new LlmHarnessAndAgentEngine(settings) { RymiqAccount = account };
+            var anthropic = engine.Vendors.Single(v => v.Id == "anthropic");
+            anthropic.ApiKey = "";
+            gw.CompletionText = "bar(1))";
+            var svc = new InlineCompletionService(engine, settings) { DebounceMsOverride = 0, ActiveVendorProvider = () => anthropic };
+            Assert.True(VendorReadiness.IsRymiq(svc.ResolveVendor(anthropic)));
+            var tcs = new TaskCompletionSource<InlineCompletionResult>();
+            var buf = Buf("x = foo(\nprint(x)", 0, 8);
+            buf.Lines[0] = "x = foo()";
+            Assert.Null(svc.RequestCompletion(buf, r => tcs.TrySetResult(r)));
+            var res = await Await(tcs);
+            Assert.Equal("bar(1)", res.Text);
+            Assert.Equal("rymiq", res.Source);
+            account.Realtime.Disconnect();
+        }
+
+        [Fact]
+        public async Task ResolveVendor_ByokModelWithUsableKey_KeepsActiveProvider()
+        {
+            using var gw = new FakeRymiqGateway();
+            var account = await RymiqTestUtil.SignedInAccount(gw, dir);
+            var settings = new IdePersistentSettings { AutocompleteModel = "my-fim-model" };
+            var engine = new LlmHarnessAndAgentEngine(settings) { RymiqAccount = account };
+            var anthropic = engine.Vendors.Single(v => v.Id == "anthropic");
+            anthropic.ApiKey = "sk-ant-test-key-0123456789";
+            var svc = new InlineCompletionService(engine, settings);
+            Assert.Same(anthropic, svc.ResolveVendor(anthropic));
+            // BYOK model set but the key is missing: fall back to Rymiq rather than showing nothing.
+            anthropic.ApiKey = "";
+            Assert.True(VendorReadiness.IsRymiq(svc.ResolveVendor(anthropic)));
+        }
+
+        [Fact]
+        public void ResolveVendor_SignedOut_KeepsActiveProvider()
+        {
+            var settings = new IdePersistentSettings();
+            var engine = new LlmHarnessAndAgentEngine(settings) { RymiqAccount = new RymiqAccountService("http://127.0.0.1:9", SecureTokenStore.CreateFileStore(System.IO.Path.Combine(dir, "signed-out"))) };
+            var anthropic = engine.Vendors.Single(v => v.Id == "anthropic");
+            var svc = new InlineCompletionService(engine, settings);
+            Assert.Same(anthropic, svc.ResolveVendor(anthropic));
+        }
+}
 }
