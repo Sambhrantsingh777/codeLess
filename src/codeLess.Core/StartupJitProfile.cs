@@ -39,10 +39,15 @@ namespace codeLess.Studio
                         try { File.Delete(old); } catch { }
                     }
                 }
+#if NETSTANDARD2_0
+                // ProfileOptimization is not part of .NET Standard 2.0; both apps run the net48 / net8.0 builds.
+                return null;
+#else
                 System.Runtime.ProfileOptimization.SetProfileRoot(dir);
                 System.Runtime.ProfileOptimization.StartProfile(name);
                 Started = true;
                 return Path.Combine(dir, name);
+#endif
             }
             catch { return null; }
         }
