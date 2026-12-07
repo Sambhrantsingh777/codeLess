@@ -15,19 +15,23 @@ Instead of bundling a Chromium browser and Node.js runtime, **codeLess** renders
 
 ### 1. Whole-Process Desktop Benchmark (`docs/BENCHMARKS.md`)
 
-Same Mac (Apple M3, 8 GB), same workspace (312 files) and file (`MainWindow.cs`), one app at a time, median of 3 — VS Code 1.147 with a fresh profile and extensions disabled (measured 2026-11-22 on v3.3.1; desktop GUI RSS re-measurement after the v3.4.0 `W4` memory optimisations is pending an interactive desktop session). Full method, ranges and caveats: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
+Same Mac (Apple M3, 8 GB), same workspace (312 files) and file (`MainWindow.cs`), one app at a time — VS Code 1.147 with a fresh profile and extensions disabled. **These GUI numbers were measured on v3.3.1 (2026-11-22, median of 3, machine not fully idle) and are being re-measured on v3.5.2** with the corrected harness (`phys_footprint` only, n = 7, no debugger attached to VS Code during idle windows, like-for-like editable-file scenario). Only the results that survive an adversarial review are listed; full method, ranges and caveats: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
-| Metric | codeLess | VS Code | Difference |
+| Metric | codeLess | VS Code | Note |
 | :--- | :--- | :--- | :--- |
-| Idle memory (whole process tree, `phys_footprint`) | **199 MB** (198 – 215) | 1,062 MB (1,053 – 1,078) | **5.3× less** |
-| Idle memory (whole process tree, RSS) | **214 MB** (213 – 219) | 1,651 MB (1,604 – 1,652) | **7.7× less** |
-| Idle CPU (30 s window) | **0.4 %** of one core | 4.3 % (4.2 – 5.0) | **~10× less** |
-| Processes | **2** | 10 | **5× fewer** |
-| Open a 100 MB file (request → content painted) | **74 ms** (66 – 78) | 355 ms (310 – 367) | **4.8× faster** |
-| Memory after opening the 100 MB file (`phys_footprint`) | **264 MB** (230 – 268) | 1,398 MB (1,397 – 1,428) | **5.3× less** |
-| Open a 300 MB file (time to content) | **75 ms** | 891 ms | **12× faster** |
-| Memory after opening the 300 MB file (`phys_footprint`) | **270 MB** | 1,659 MB | **6.1× less** |
-| Cold start to first frame | **993 ms** (926 – 1,125) | 1,089 ms (1,086 – 1,179) | **~9% faster** |
+| Idle memory (whole process tree, macOS `phys_footprint`) | **199 MB** (198 – 215) | 1,062 MB (1,053 – 1,078) | ~5× less: one native process vs an Electron process tree |
+| Processes | **2** | 10 | |
+| Cold start to first frame | 993 ms (926 – 1,125) | 1,089 ms (1,086 – 1,179) | Within noise at n = 3; v3.5.2 adds ReadyToRun + multicore JIT, re-measuring |
+
+Large files are a **different feature, not a like-for-like race**: codeLess opens files ≥ 50 MB in a streaming read-only viewer (100 MB: 74 ms to content, 264 MB after open; 300 MB: 75 ms, 270 MB), while VS Code loads them into an editable buffer (355 ms / 1,398 MB; 891 ms / 1,659 MB). Editing a file that size in codeLess means "Open in Editor" (up to 128 MB), which is slower and heavier.
+
+### 1b. Headless engine benchmarks, v3.5.2 (reproducible: `bench/run_monorepo_bench.sh`, `EditorTypingLatencyBench`)
+
+| Metric | v3.5.1 | **v3.5.2** | Reference |
+| :--- | ---: | ---: | :--- |
+| Find in Files, 38,000-file monorepo (`.gitignore`-aware, warm cache) | 3,420 ms | **1,279 ms**, first result after ~1 ms | ripgrep (what VS Code uses): 1,100 ms |
+| Typing in a 50,000-line file, keystroke → repaint (headless render) | 2.97 ms median, 5.25 ms p95 | **~2.7 ms median, ~4.5 ms p95** | 120 Hz frame budget: 8.3 ms |
+| Editor repaint garbage per frame | 232 KB | **66 KB** | fewer GC pauses while typing / scrolling |
 
 ### 2. In-Process Managed Heap Profile (`docs/MEMORY.md`, v3.4.0 `W4`)
 
@@ -55,9 +59,10 @@ Measured deterministically in-process via `MemoryProfileAndLeakTests.MemoryProfi
 | **Windows Setup Installer (`codeLess-Setup.exe`)** | **`2.99 MB`** (Inno Setup LZMA2, per-user `PrivilegesRequired=lowest`) |
 | **macOS Self-Contained Disk Image (`.dmg`)** | **`47.7 MB`** (`osx-arm64`) / **`49.2 MB`** (`osx-x64`) *(bundles `.NET 8` + Skia runtime)* |
 | **In-Process Managed (.NET GC) Heap (Workspace + 10 Files + All Panels)** | **`29.24 MB` live** (`18.07 MB` after opening workspace; `6.70 MB` after closing all windows) |
-| **Total Desktop Memory Footprint, macOS (`bench/run_bench.py`)** | **`199 MB`** `phys_footprint` · `214 MB` RSS · 2 processes *(VS Code 1.147: 1,062 MB / 10 processes)* |
+| **Total Desktop Memory Footprint, macOS (`bench/run_bench.py`)** | **`199 MB`** `phys_footprint` · 2 processes *(VS Code 1.147: 1,062 MB / 10 processes; measured on v3.3.1, re-measuring)* |
 | **1 GB (`7.26M`-Line) Log File Index & Search (`LargeFileDocument`)** | **`0.3 ms`** first 60 lines readable · **`191 ms`** full index (`3.4 MB` managed) · **`295 ms`** literal search |
 | **38,000-File Monorepo Quick Open (`WorkspaceIgnoreRules`)** | **`6.0 ms` median** per keystroke (`26.2 MB` lower-cased index, `.gitignore`-aware) |
+| **38,000-File Monorepo Find in Files** | **`1.28 s`** (first result ~1 ms) vs ripgrep `1.10 s` on the same tree |
 
 ---
 

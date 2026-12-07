@@ -9,7 +9,30 @@ The machine was not idle (other build jobs and a user VS Code window were runnin
 **codeLess:** v3.3.1 (feature-identical build of commit 3e4456d, Release, self-contained). **VS Code:** 1.147.0 (Electron 43.8.9), fresh
 `--user-data-dir` / `--extensions-dir`, extensions disabled.
 
-## Head-to-head: codeLess vs VS Code (measured 2026-11-22)
+## v3.5.2 engine results (headless, reproducible, measured 2026-12-07)
+
+Same machine. These do not launch a GUI, so they are not affected by window-server noise.
+
+| Benchmark | v3.5.1 | v3.5.2 | How |
+|---|---:|---:|---|
+| Find in Files, 38,000-file synthetic monorepo, `.gitignore` on, warm cache (median of 5) | 3,420 ms | **1,279 ms**; first result after ~1 ms | `bench/run_monorepo_bench.sh 38000 10000 5` |
+| ripgrep 14 on the same tree (`rg --no-require-git -n`, process start included) | — | 1,100 ms | same script, when `rg` is on PATH |
+| Typing in a 50,000-line C# file, TextInput → buffer edit → render (headless) | 2.97 ms median / 5.25 ms p95 | ~2.7 ms median / ~4.5 ms p95 | `EditorTypingLatencyBench` |
+| Managed garbage per repaint of the editor (allocation profile) | 232 KB | 66 KB | cached immutable brushes / pens |
+
+What changed: the folder walk lists each folder once and in parallel, files are read into a reused buffer and rejected on
+their raw bytes before any UTF-16 decoding, walk and search overlap (results still stream in path order), and the editor
+no longer builds ~60 mutable brushes and pens per frame. ripgrep is still ~15% faster on this tree; on macOS most of the
+remaining time is the kernel's per-file open cost, which both pay.
+
+## Head-to-head: codeLess vs VS Code (measured 2026-11-22, v3.3.1 — methodology superseded)
+
+> **Read this section with its flaws in mind.** An adversarial review (2026-12-07) found: n = 3 on a machine that was
+> not idle (cold start difference is within noise); summed RSS double-counts the shared pages of VS Code's helper
+> processes (only `phys_footprint` is comparable); VS Code had a debugger (CDP) connection attached during its idle
+> window; and the big-file rows compare codeLess's read-only viewer with VS Code's editable buffer. `bench/run_bench.py`
+> now fixes all four (phys_footprint only, n = 7, debugger detached before idle windows, a 40 MB editable file as the
+> like-for-like scenario, machine-idle checks). The numbers below will be replaced by a v3.5.2 run.
 
 `python3 bench/run_bench.py --apps codeless,vscode --include-vscode -n 3 --huge-mb 300 --huge-iterations 1`, run with
 nothing else heavy running (the user's own VS Code window stayed open, so absolute numbers include some noise; both apps

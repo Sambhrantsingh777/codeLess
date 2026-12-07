@@ -5,6 +5,17 @@
 - **One-click sign-in**: when you sign in to Rymiq AI from codeLess, the browser now shows an **Authorize** button; there is no code to type on the computer that started the sign-in. The code shown in codeLess (now with a **Copy code** button) is only asked for when the link is opened somewhere else, so a sign-in link someone sends you still can't be approved with a click.
 - **Account panel**: Balanced and High Thinking show how many requests used your credits ("40 requests · uses credits") instead of "unlimited"; a tier your plan doesn't include is no longer listed under usage; amounts under a cent read "<$0.01".
 
+## Faster
+
+- **Find in Files is ~2.7× faster** (3.4 s → 1.3 s on a 38,000-file repository, within ~15% of ripgrep), and the first results appear almost immediately instead of after the whole folder walk. Results and their order are unchanged.
+- **Smoother typing and scrolling**: the editor no longer creates dozens of brushes and pens on every repaint (Windows, macOS, Linux), cutting repaint garbage by about 70% and with it garbage-collection pauses. Autocomplete no longer copies 16 KB of context on every keystroke; it does that only once you pause.
+- **Faster cold start**: macOS and Linux builds ship precompiled (ReadyToRun) code for codeLess and its UI framework, and every platform warms up the code it needs on spare cores from the second launch on (no admin rights needed).
+
+## Changed
+
+- **Open Folder in the same window starts clean**, like VS Code: all open files close (you are asked about unsaved changes first) and the previous folder's terminals end; a fresh terminal opens in the new folder. Adding a folder to the workspace keeps everything open.
+- Performance claims in the README and docs were re-checked by an outside review and trimmed to what holds up; the desktop comparison with VS Code is being re-measured with a stricter method.
+
 ## Fixed
 
 - **Autocomplete while signed in to Rymiq AI**: suggestions follow your Rymiq AI sign-in rather than the chat's provider picker, as Copilot does in VS Code. Before, picking a chat provider without a key (for example Anthropic with no key) silently stopped every suggestion. To use your own key for suggestions instead, set Settings → AI → **Autocomplete model**.

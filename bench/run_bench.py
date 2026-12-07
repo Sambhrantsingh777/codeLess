@@ -3,16 +3,24 @@
 
 See bench/README.md for methodology. Quick start:
 
-    python3 bench/run_bench.py                    # codeLess only: build into /tmp, N=5, all metrics
-    python3 bench/run_bench.py -n 2 --skip-huge   # short validation run
+    python3 bench/run_bench.py                    # codeLess only: build into /tmp, n=7, all metrics
+    python3 bench/run_bench.py -n 2 --skip-huge   # short validation run (report carries an n<5 warning)
     python3 bench/run_bench.py --apps codeless,vscode --include-vscode   # human-run comparison with VS Code
 
 Measures, for each app, with a fresh profile per launch and the same workspace folder + file:
   * cold start (launch -> first rendered frame with the workspace and file; plus app-internal milestones)
-  * idle memory after --settle seconds (sum of RSS and of phys_footprint over the whole process tree)
-  * idle CPU over a --cpu-window seconds window (% of one core, whole process tree)
-  * time to open a --big-mb log file (default 100 MB) and memory afterwards
-  * behaviour with a --huge-mb file (default 1024 MB): outcome, time, memory, timeouts
+  * idle memory after --settle seconds: sum of macOS phys_footprint over the whole process tree (the headline).
+    RSS is kept in results.json for reference only: summing RSS over a multi-process tree (Electron helpers)
+    double-counts shared pages, so it is not comparable across apps and only appears in a labelled appendix.
+  * idle CPU / wake-ups over a --cpu-window seconds window (% of one core, whole process tree). No DevTools (CDP)
+    client is attached to VS Code during the idle memory sample or the CPU window.
+  * like-for-like editable file: time to content + phys_footprint after opening an --editable-mb file (default
+    40 MB, below codeLess's 50 MB read-only viewer threshold, so both apps load an editable buffer)
+  * time to open a --big-mb log file (default 100 MB) and memory afterwards, and behaviour with a --huge-mb file
+    (default 1024 MB). NOT like-for-like: codeLess opens these in its read-only paged viewer, VS Code loads an
+    editable buffer. The report labels them as such.
+  * environment honesty: hardware, macOS, power source, load, other heavy processes ("MACHINE NOT IDLE" warning)
+Every timed metric is reported as median (min - max, stdev, n); n < 5 is flagged in the report.
 """
 import argparse
 import atexit
@@ -43,6 +51,15 @@ DEFAULT_FILES_DIR = "/tmp/cl-bench-files"
 DEFAULT_WORKSPACE_CLONE = "/tmp/cl-bench-ws"
 DEFAULT_RUN_ROOT = "/tmp/cl-bench-run"
 DEFAULT_OPEN_FILE = "src/codeLess.Avalonia/MainWindow.cs"
+# codeLess opens files at or above this size in the read-only paged viewer (LargeFilePolicy.DefaultThresholdMB in
+# src/codeLess.Core/LargeFilePolicy.cs; also files estimated above 2M lines). The editable scenario must stay below.
+CODELESS_VIEWER_THRESHOLD_MB = 50
+MIN_ROBUST_N = 5
+# Machine-idle checks (environment_snapshot): 1-minute load average limit and "heavy" process names (basename,
+# lower-case; exact names or prefixes) that would compete with the apps under test.
+IDLE_LOAD_LIMIT = 1.5
+HEAVY_EXACT = ("code", "electron", "dotnet", "node", "codeless", "vbcscompiler", "code - insiders", "cursor")
+HEAVY_PREFIX = ("code helper", "electron helper", "msbuild", "cursor helper")
 
 VSCODE_SETTINGS = {
     "update.mode": "none",
@@ -205,17 +222,22 @@ class CodeLess(object):
         self.binary = os.path.abspath(binary)
 
     def info(self, built_by_harness):
+        # codeLess has no --version flag: the version comes from the .app's Info.plist when given a bundle,
+        # otherwise from <Version> in the csproj of this checkout (what the harness built).
         d = {"binary": self.binary, "binary_bytes": os.path.getsize(self.binary)}
         app_plist = os.path.join(os.path.dirname(os.path.dirname(self.binary)), "Info.plist")
         if os.path.exists(app_plist):
             with open(app_plist, "rb") as f:
                 d["version"] = plistlib.load(f).get("CFBundleShortVersionString")
+            d["version_source"] = "Info.plist CFBundleShortVersionString"
         if built_by_harness or "version" not in d:
             try:
                 import re
                 with open(os.path.join(REPO, "src", "codeLess.Avalonia", "codeLess.Avalonia.csproj")) as f:
                     m = re.search(r"<Version>([^<]+)</Version>", f.read())
-                d.setdefault("version", m.group(1) if m else None)
+                if "version" not in d:
+                    d["version"] = m.group(1) if m else None
+                    d["version_source"] = "src/codeLess.Avalonia/codeLess.Avalonia.csproj <Version>"
             except OSError:
                 pass
             d["git_sha"] = sh(["git", "-C", REPO, "rev-parse", "HEAD"])
@@ -266,6 +288,10 @@ class CodeLess(object):
             time.sleep(0.05)
         return {"ok": False, "error": "timeout waiting for ready (%ss)" % timeout}
 
+    def detach_debugger(self, l, timeout=0):
+        # codeLess is observed through files written by its bench hooks; there is no debugger protocol to detach.
+        return {"debugger_attached": False, "note": "no debugger protocol used (bench hooks write JSON files)"}
+
     def open_file(self, l, path, marker, timeout, force_large):
         # The open is scheduled by the app itself (--bench-open-delay-ms after ready); just wait for the report.
         report = l.extra["open_report"]
@@ -285,6 +311,7 @@ class CodeLess(object):
                         "error": d.get("error") or None,
                         "line_count": d.get("line_count"),
                         "is_large_file": d.get("is_large_file"),
+                        "is_large_file_viewer": d.get("is_large_file_viewer"),
                         "managed_heap_mb": d.get("managed_heap_mb"),
                         "frame_wait_timed_out": d.get("frame_wait_timed_out"),
                     }
@@ -391,6 +418,7 @@ class VSCode(object):
             with open(os.path.join(self.app, "Contents", "Info.plist"), "rb") as f:
                 pl = plistlib.load(f)
             d["version"] = pl.get("CFBundleShortVersionString")
+            d["version_source"] = "Info.plist CFBundleShortVersionString"
         except OSError:
             pass
         try:
@@ -442,13 +470,43 @@ class VSCode(object):
             url = cdp_client.find_workbench_page(l.extra["port"])
             if url:
                 try:
-                    return cdp_client.CDP(url)
+                    c = cdp_client.CDP(url)
+                    # Every connection is tracked so detach_debugger() can prove none is open during idle windows.
+                    l.extra.setdefault("cdp_conns", []).append(c)
+                    return c
                 except Exception:
                     pass
             if not l.alive():
                 return None
             time.sleep(0.05)
         return None
+
+    def detach_debugger(self, l, timeout=3.0):
+        """Called BEFORE every idle memory sample / CPU window (and post-open memory sample): closes any CDP
+        connection that is still open (normally none: wait_ready/open_file close theirs in `finally`) so no DevTools
+        client is attached while measuring. Nothing reconnects afterwards in the same session. The
+        --remote-debugging-port HTTP listener itself stays open (it is needed for ready detection) but idles.
+        Supplementary check: Chromium's /json listing omits webSocketDebuggerUrl for a target that has a client
+        attached (at least in the builds this was written against), so seeing it again confirms the detach."""
+        leaked = 0
+        for c in l.extra.get("cdp_conns", []):
+            try:
+                is_open = c.sock.fileno() != -1
+            except Exception:
+                is_open = False
+            if is_open:
+                leaked += 1
+                c.close()
+        l.extra["cdp_conns"] = []
+        target_free = False
+        deadline = time.time() + timeout
+        while time.time() < deadline and l.alive():
+            if cdp_client.find_workbench_page(l.extra["port"]):
+                target_free = True
+                break
+            time.sleep(0.25)
+        return {"debugger_attached": False, "open_connections_closed_by_guard": leaked,
+                "devtools_target_listed_unattached": target_free, "checked_epoch_ms": round(now_ms(), 1)}
 
     def wait_ready(self, l, timeout):
         deadline = time.time() + timeout
@@ -697,6 +755,9 @@ def idle_session(args, app, i, record=True):
         log("  %s #%d: first frame %.0f ms after launch" % (app.label, i, ready.get("launch_to_first_frame_ms") or -1))
         if not record:
             return res
+        # Detach any debugger (CDP) client before the settle period ends, i.e. before the memory sample and the CPU /
+        # wake-ups window; nothing talks to the app over CDP again in this session.
+        res["debugger_during_idle"] = app.detach_debugger(l)
         sleep_until(ready["ready_epoch_ms"] / 1000.0 + args.settle)
         if not l.alive():
             res["error"] = "app exited during settle"
@@ -704,9 +765,9 @@ def idle_session(args, app, i, record=True):
         res["idle_memory"] = summarize_sample(l.sample())
         res["idle_cpu"] = measure_cpu(l, args.cpu_window)
         res["load_avg_after"] = load_avg()
-        log("  %s #%d: idle footprint %.0f MB, RSS %.0f MB, %d procs, CPU %.2f%%" % (
-            app.label, i, res["idle_memory"]["footprint_mb"], res["idle_memory"]["rss_mb"],
-            res["idle_memory"]["process_count"], res["idle_cpu"]["cpu_percent_of_one_core"]))
+        log("  %s #%d: idle phys_footprint %.0f MB, %d procs, CPU %.2f%%, %.1f wakeups/s" % (
+            app.label, i, res["idle_memory"]["footprint_mb"], res["idle_memory"]["process_count"],
+            res["idle_cpu"]["cpu_percent_of_one_core"], res["idle_cpu"]["wakeups_per_s"]))
         return res
     finally:
         l.kill()
@@ -730,11 +791,12 @@ def open_session(args, app, kind, i, path, marker, timeout):
         res["open"] = o
         log("  %s %s #%d: %s, open %s ms" % (app.label, kind, i, o.get("outcome"), o.get("open_ms")))
         if l.alive() and (o.get("ok") or o.get("placeholder_text")):
+            res["debugger_during_memory_sample"] = app.detach_debugger(l)
             time.sleep(args.post_open_settle)
             if l.alive():
                 res["memory_after_open"] = summarize_sample(l.sample())
-                log("  %s %s #%d: footprint after open %.0f MB (RSS %.0f MB)" % (
-                    app.label, kind, i, res["memory_after_open"]["footprint_mb"], res["memory_after_open"]["rss_mb"]))
+                log("  %s %s #%d: phys_footprint after open %.0f MB" % (
+                    app.label, kind, i, res["memory_after_open"]["footprint_mb"]))
         elif l.alive():
             res["memory_at_timeout"] = summarize_sample(l.sample())
         res["alive_at_end"] = l.alive()
@@ -748,10 +810,11 @@ def open_session(args, app, kind, i, path, marker, timeout):
 # Reporting
 # ----------------------------------------------------------------------------------------------------------------
 def stats(values):
-    v = [x for x in values if isinstance(x, (int, float))]
+    v = [x for x in values if isinstance(x, (int, float)) and not isinstance(x, bool)]
     if not v:
         return None
-    return {"median": round(statistics.median(v), 1), "min": round(min(v), 1), "max": round(max(v), 1), "n": len(v)}
+    return {"median": round(statistics.median(v), 1), "min": round(min(v), 1), "max": round(max(v), 1),
+            "stdev": round(statistics.stdev(v), 1) if len(v) > 1 else None, "n": len(v)}
 
 
 def get(d, *path):
@@ -762,120 +825,385 @@ def get(d, *path):
     return d
 
 
-METRICS = [
-    ("Cold start: launch -> first frame with workspace + file (ms)", "idle", ("startup", "launch_to_first_frame_ms")),
-    ("Cold start: OS process start -> first frame (ms)", "idle", ("startup", "process_start_to_first_frame_ms")),
-    ("VS Code: launch -> workbench ready, code/didStartWorkbench (ms)", "idle", ("startup", "launch_to_workbench_ready_ms")),
-    ("VS Code: launch -> first-contentful-paint (ms)", "idle", ("startup", "launch_to_first_contentful_paint_ms")),
-    ("VS Code: own startup metric 'ellapsed' (didStartMain -> didStartWorkbench) (ms)", "idle", ("startup", "vscode_own_ellapsed_ms")),
-    ("Idle memory, sum of phys_footprint (MB)", "idle", ("idle_memory", "footprint_mb")),
-    ("Idle memory, sum of RSS (MB)", "idle", ("idle_memory", "rss_mb")),
-    ("Process count", "idle", ("idle_memory", "process_count")),
-    ("Idle CPU (% of one core)", "idle", ("idle_cpu", "cpu_percent_of_one_core")),
-    ("Idle wakeups per second", "idle", ("idle_cpu", "wakeups_per_s")),
-    ("Open BIG file: in-app request -> content painted (ms)", "big", ("open", "open_ms")),
-    ("VS Code: open BIG file from `code -r` CLI spawn -> painted (ms)", "big", ("open", "open_from_cli_ms")),
-    ("Memory after BIG file open, phys_footprint (MB)", "big", ("memory_after_open", "footprint_mb")),
-    ("Memory after BIG file open, RSS (MB)", "big", ("memory_after_open", "rss_mb")),
+# Report sections, in order. Titles may use %(editable)g / %(big)g / %(huge)g (file sizes in MB).
+SECTIONS = [
+    ("startup", "Cold start and idle (memory = sum of phys_footprint over the process tree)"),
+    ("editable", "Like-for-like: editable %(editable)g MB file (below codeLess's %(viewer)d MB viewer threshold; "
+                 "both apps load an editable buffer)"),
+    ("big", "%(big)g MB file: codeLess read-only large-file viewer vs VS Code editable buffer - "
+            "not a like-for-like comparison"),
+    ("huge", "%(huge)g MB file: codeLess read-only large-file viewer vs VS Code editable buffer - "
+             "not a like-for-like comparison"),
+    ("rss", "Appendix: RSS sums - not comparable across apps (shared pages double-counted)"),
 ]
+
+# (section, title, session list in results["apps"][app], path inside one session result). Titles are the keys of
+# results["summary"][app]; EDITABLE / BIG / HUGE are replaced by the file size in the markdown report.
+METRICS = [
+    ("startup", "Cold start: launch -> first frame with workspace + file (ms)", "idle", ("startup", "launch_to_first_frame_ms")),
+    ("startup", "Cold start: OS process start -> first frame (ms)", "idle", ("startup", "process_start_to_first_frame_ms")),
+    ("startup", "VS Code: launch -> workbench ready, code/didStartWorkbench (ms)", "idle", ("startup", "launch_to_workbench_ready_ms")),
+    ("startup", "VS Code: launch -> first-contentful-paint (ms)", "idle", ("startup", "launch_to_first_contentful_paint_ms")),
+    ("startup", "VS Code: own startup metric 'ellapsed' (didStartMain -> didStartWorkbench) (ms)", "idle", ("startup", "vscode_own_ellapsed_ms")),
+    ("startup", "Idle memory, sum of phys_footprint (MB)", "idle", ("idle_memory", "footprint_mb")),
+    ("startup", "Process count", "idle", ("idle_memory", "process_count")),
+    ("startup", "Idle CPU (% of one core)", "idle", ("idle_cpu", "cpu_percent_of_one_core")),
+    ("startup", "Idle wakeups per second", "idle", ("idle_cpu", "wakeups_per_s")),
+    ("editable", "Open EDITABLE file: in-app request -> content painted (ms)", "editable", ("open", "open_ms")),
+    ("editable", "VS Code: open EDITABLE file from `code -r` CLI spawn -> painted (ms)", "editable", ("open", "open_from_cli_ms")),
+    ("editable", "Memory after EDITABLE file open, phys_footprint (MB)", "editable", ("memory_after_open", "footprint_mb")),
+    ("big", "Open BIG file: in-app request -> content painted (ms)", "big", ("open", "open_ms")),
+    ("big", "VS Code: open BIG file from `code -r` CLI spawn -> painted (ms)", "big", ("open", "open_from_cli_ms")),
+    ("big", "Memory after BIG file open, phys_footprint (MB)", "big", ("memory_after_open", "footprint_mb")),
+    ("huge", "Open HUGE file: in-app request -> content painted (ms)", "huge", ("open", "open_ms")),
+    ("huge", "Memory after HUGE file open, phys_footprint (MB)", "huge", ("memory_after_open", "footprint_mb")),
+    ("rss", "Idle memory, sum of RSS (MB)", "idle", ("idle_memory", "rss_mb")),
+    ("rss", "Memory after EDITABLE file open, RSS (MB)", "editable", ("memory_after_open", "rss_mb")),
+    ("rss", "Memory after BIG file open, RSS (MB)", "big", ("memory_after_open", "rss_mb")),
+    ("rss", "Memory after HUGE file open, RSS (MB)", "huge", ("memory_after_open", "rss_mb")),
+]
+PROF_TIMERS_TITLE = "VS Code --prof-append-timers 'ellapsed' (ms, separate launches)"
 
 
 def fmt_stat(s):
+    """median (min - max, sd, n); cells with fewer than MIN_ROBUST_N samples are flagged."""
     if not s:
         return "n/a"
+    flag = " **[n<%d]**" % MIN_ROBUST_N if s["n"] < MIN_ROBUST_N else ""
     if s["n"] == 1 or s["min"] == s["max"]:
-        return "%g (n=%d)" % (s["median"], s["n"])
-    return "%g (%g - %g, n=%d)" % (s["median"], s["min"], s["max"], s["n"])
+        return "%g (n=%d)%s" % (s["median"], s["n"], flag)
+    sd = ", sd %g" % s["stdev"] if s.get("stdev") is not None else ""
+    return "%g (%g - %g%s, n=%d)%s" % (s["median"], s["min"], s["max"], sd, s["n"], flag)
 
 
 def build_summary(results, args):
     summary = {}
     for app_name, data in results["apps"].items():
         s = {}
-        for title, sess, path in METRICS:
+        for _, title, sess, path in METRICS:
             s[title] = stats([get(r, *path) for r in data.get(sess, [])])
         if data.get("prof_timers"):
-            s["VS Code --prof-append-timers 'ellapsed' (ms, separate launches)"] = stats(
-                [r.get("ellapsed_ms") for r in data["prof_timers"] if r.get("ok")])
+            s[PROF_TIMERS_TITLE] = stats([r.get("ellapsed_ms") for r in data["prof_timers"] if r.get("ok")])
         summary[app_name] = s
     return summary
+
+
+def _sizes(args):
+    return {"editable": args.editable_mb, "big": args.big_mb, "huge": args.huge_mb, "viewer": CODELESS_VIEWER_THRESHOLD_MB}
+
+
+def _metric_label(title, args):
+    return (title.replace("EDITABLE", "%g MB" % args.editable_mb).replace("BIG", "%g MB" % args.big_mb)
+            .replace("HUGE", "%g MB" % args.huge_mb))
+
+
+def _viewer_counts(results, app, sess):
+    """(runs opened in codeLess's read-only viewer, runs that reported the flag) for one session list."""
+    flags = [get(r, "open", "is_large_file_viewer") for r in results["apps"].get(app, {}).get(sess, [])]
+    flags = [f for f in flags if isinstance(f, bool)]
+    return sum(1 for f in flags if f), len(flags)
+
+
+def _fmt_proc(p):
+    return "%s (pid %s, %s%% CPU, %s MB RSS%s)" % (p.get("name"), p.get("pid"), p.get("pcpu"), p.get("rss_mb"),
+                                                   ", ancestor of the harness" if p.get("harness_ancestor") else "")
+
+
+def _fmt_proc_groups(procs):
+    """Collapse a process list by name for the report: 'Code Helper x7 (1.3% CPU, 210 MB RSS)'."""
+    groups = {}
+    order = []
+    for p in procs:
+        name = p.get("name")
+        if name not in groups:
+            groups[name] = {"n": 0, "pcpu": 0.0, "rss_mb": 0.0, "ancestor": False}
+            order.append(name)
+        g = groups[name]
+        g["n"] += 1
+        g["pcpu"] += p.get("pcpu") or 0
+        g["rss_mb"] += p.get("rss_mb") or 0
+        g["ancestor"] = g["ancestor"] or bool(p.get("harness_ancestor"))
+    return "; ".join("%s%s (%.1f%% CPU, %.0f MB RSS%s)" % (
+        n, " x%d" % groups[n]["n"] if groups[n]["n"] > 1 else "", groups[n]["pcpu"], groups[n]["rss_mb"],
+        ", includes an ancestor of the harness" if groups[n]["ancestor"] else "") for n in order)
+
+
+def report_warnings(results, args):
+    """Prominent warning lines for the top of the report (pure function of results/args)."""
+    env = results.get("environment", {})
+    W = []
+    if env.get("not_idle_reasons"):
+        W.append("**MACHINE NOT IDLE** - numbers are not trustworthy: " + "; ".join(env["not_idle_reasons"]))
+    if env.get("on_battery"):
+        W.append("**ON BATTERY POWER** (%s): CPU frequency / power management differ from AC; rerun on AC power."
+                 % env.get("power_source"))
+    if args.iterations < MIN_ROBUST_N:
+        W.append("**WARNING: n=%d < %d iterations** - medians and ranges are not robust; use the default -n 7 for "
+                 "published numbers." % (args.iterations, MIN_ROBUST_N))
+    if args.huge_iterations < MIN_ROBUST_N and any(results["apps"][a].get("huge") for a in results.get("apps", {})):
+        W.append("**WARNING: the %g MB file has n=%d < %d runs** (each can take up to --open-timeout); treat it as "
+                 "qualitative." % (args.huge_mb, args.huge_iterations, MIN_ROBUST_N))
+    # Metrics that ended up with fewer samples than requested AND below MIN_ROBUST_N (failed / timed-out runs).
+    sess_of = dict((title, sess) for _, title, sess, _ in METRICS)
+    low = []
+    for a, s in results.get("summary", {}).items():
+        for title, st in s.items():
+            wanted = args.huge_iterations if sess_of.get(title) == "huge" else args.iterations
+            if st and st["n"] < MIN_ROBUST_N and st["n"] < wanted:
+                low.append("%s / %s (n=%d of %d)" % (results["apps"][a]["label"], _metric_label(title, args),
+                                                     st["n"], wanted))
+    if low:
+        W.append("**WARNING: %d metric(s) have fewer than %d samples because runs failed**: %s"
+                 % (len(low), MIN_ROBUST_N, "; ".join(low[:12]) + (" ..." if len(low) > 12 else "")))
+    if "codeless" in results.get("apps", {}):
+        hit, n = _viewer_counts(results, "codeless", "editable")
+        if hit:
+            W.append("**WARNING: the editable scenario opened in codeLess's read-only viewer in %d/%d runs** - those "
+                     "runs are not like-for-like." % (hit, n))
+    return W
 
 
 def write_markdown(results, args, path):
     apps = list(results["apps"].keys())
     labels = dict((a, results["apps"][a]["label"]) for a in apps)
     env = results["environment"]
+    sizes = _sizes(args)
     L = []
     L.append("# codeLess vs VS Code benchmark (%s)" % results["started_at"])
     L.append("")
     if results.get("preliminary_note"):
         L.append("> " + results["preliminary_note"])
         L.append("")
-    L.append("- Machine: %s, %s GB RAM, %s cores, macOS %s (%s)" % (
-        env.get("cpu"), env.get("memory_gb"), env.get("ncpu"), env.get("macos"), env.get("macos_build")))
-    L.append("- Load average at start / end: %s / %s" % (env.get("load_avg_start"), results.get("load_avg_end")))
-    for a in apps:
-        L.append("- %s: %s" % (labels[a], json.dumps(results["apps"][a]["info"], sort_keys=True)))
-    L.append("- Iterations: %d (median, min - max). Workspace: `%s` (%s files). File open during idle: `%s`." % (
-        args.iterations, args.workspace, results.get("workspace_file_count"), os.path.relpath(args.file, args.workspace)))
-    L.append("- Idle settle %ss, CPU window %ss. BIG file %s MB, HUGE file %s MB." % (
-        args.settle, args.cpu_window, args.big_mb, args.huge_mb))
+    for w in report_warnings(results, args):
+        L.append("> " + w)
+        L.append("")
+
+    L.append("## Environment")
     L.append("")
-    L.append("| Metric | " + " | ".join(labels[a] for a in apps) + " |")
-    L.append("|---|" + "---|" * len(apps))
-    titles = [t for t, _, _ in METRICS] + ["VS Code --prof-append-timers 'ellapsed' (ms, separate launches)"]
-    for t in titles:
-        cells = [fmt_stat(results["summary"].get(a, {}).get(t)) for a in apps]
-        if all(c == "n/a" for c in cells):
+    cores = env.get("ncpu")
+    if env.get("perf_cores") or env.get("efficiency_cores"):
+        cores = "%s (%s performance + %s efficiency)" % (cores, env.get("perf_cores"), env.get("efficiency_cores"))
+    L.append("- Machine: %s, %s GB RAM, %s cores, %s, macOS %s (%s)" % (
+        env.get("cpu"), env.get("memory_gb"), cores, env.get("arch"), env.get("macos"), env.get("macos_build")))
+    L.append("- Power source: %s" % env.get("power_source"))
+    L.append("- Before starting (after a %ss quiet period): load average 1/5/15 min %s, all-core CPU busy over those "
+             "%ss %s%%. Load average at end: %s." % (
+                 env.get("quiet_window_s"), env.get("load_avg_start"), env.get("quiet_window_s"),
+                 env.get("cpu_busy_percent_quiet_window"), results.get("load_avg_end")))
+    heavy = env.get("heavy_processes") or []
+    L.append("- Other heavy processes at start (not launched by the harness): %s" % (
+        _fmt_proc_groups(heavy) if heavy else "none"))
+    top = env.get("top_processes") or []
+    L.append("- Top %d processes by CPU at start: %s" % (len(top), "; ".join(_fmt_proc(p) for p in top) or "n/a"))
+    for a in apps:
+        info = results["apps"][a]["info"]
+        L.append("- %s version: **%s** (from %s)" % (labels[a], info.get("version"), info.get("version_source", "n/a")))
+    for a in apps:
+        L.append("- %s details: %s" % (labels[a], json.dumps(results["apps"][a]["info"], sort_keys=True)))
+    L.append("")
+
+    L.append("## Method")
+    L.append("")
+    L.append("- Iterations: %d per metric (interleaved; first launch per app discarded as warm-up), %d for the %g MB "
+             "file. Cells: median (min - max, sd = sample stdev, n)." % (args.iterations, args.huge_iterations, args.huge_mb))
+    L.append("- Workspace: `%s` (%s files). File open during idle: `%s`. Idle settle %ss, CPU window %ss." % (
+        args.workspace, results.get("workspace_file_count"), os.path.relpath(args.file, args.workspace),
+        args.settle, args.cpu_window))
+    L.append("- Memory headline = sum of macOS phys_footprint over the app's whole process tree. RSS is kept in "
+             "results.json and the appendix only: summing RSS over a multi-process tree double-counts shared pages.")
+    dbg = []
+    for a in apps:
+        runs = [r for r in results["apps"][a].get("idle", []) if r.get("debugger_during_idle")]
+        if not runs:
             continue
-        L.append("| %s | %s |" % (t.replace("BIG", "%s MB" % args.big_mb), " | ".join(cells)))
+        if a == "vscode":
+            closed = sum(get(r, "debugger_during_idle", "open_connections_closed_by_guard") or 0 for r in runs)
+            listed = sum(1 for r in runs if get(r, "debugger_during_idle", "devtools_target_listed_unattached"))
+            dbg.append("%s: no CDP client attached in %d/%d idle runs (ready-detection connection closed before the "
+                       "settle period ends; the guard had to close %d leftover connection(s); DevTools /json listed "
+                       "the workbench as unattached in %d/%d)" % (labels[a], len(runs), len(runs), closed, listed,
+                                                                   len(runs)))
+    L.append("- No debugger connection is attached during idle windows: the DevTools (CDP) connection used to detect "
+             "VS Code's readiness is closed before the idle memory sample and the CPU / wake-ups window, and nothing "
+             "reconnects in that session. The --remote-debugging-port listener stays open but idle." +
+             (" " + "; ".join(dbg) + "." if dbg else ""))
     L.append("")
-    if any(results["apps"][a].get("huge") for a in apps):
-        L.append("## %s MB file" % args.huge_mb)
+
+    titles_by_section = {}
+    for sec, title, _, _ in METRICS:
+        titles_by_section.setdefault(sec, []).append(title)
+    titles_by_section["startup"].append(PROF_TIMERS_TITLE)
+    for sec, heading in SECTIONS:
+        rows = []
+        for t in titles_by_section.get(sec, []):
+            cells = [fmt_stat(results["summary"].get(a, {}).get(t)) for a in apps]
+            if all(c == "n/a" for c in cells):
+                continue
+            rows.append("| %s | %s |" % (_metric_label(t, args), " | ".join(cells)))
+        has_huge_runs = sec == "huge" and any(results["apps"][a].get("huge") for a in apps)
+        if not rows and not has_huge_runs:
+            continue
+        L.append("## " + heading % sizes)
         L.append("")
-        L.append("| App | Outcome | Time to content (ms) | Warning shown after (ms) | Footprint after (MB) | RSS after (MB) | Alive |")
-        L.append("|---|---|---|---|---|---|---|")
-        for a in apps:
-            for r in results["apps"][a].get("huge", []):
-                o = r.get("open", {})
-                m = r.get("memory_after_open") or r.get("memory_at_timeout") or {}
-                L.append("| %s | %s | %s | %s | %s | %s | %s |" % (
-                    labels[a], o.get("outcome"), o.get("open_ms"), o.get("placeholder_ms"), m.get("footprint_mb"),
-                    m.get("rss_mb"), r.get("alive_at_end")))
-                if o.get("placeholder_text"):
-                    L.append("|  | warning text: %s |  |  |  |  |  |" % o["placeholder_text"].replace("|", "/"))
-        L.append("")
-    notes = []
-    for a in apps:
-        for r in results["apps"][a].get("big", []):
-            n = get(r, "open", "notifications")
+        if sec in ("big", "huge") and "codeless" in apps:
+            hit, n = _viewer_counts(results, "codeless", sec)
             if n:
-                notes.append("%s: %s" % (labels[a], "; ".join(n)))
+                L.append("codeLess opened the file in its read-only paged viewer in %d/%d runs; VS Code builds a full "
+                         "editable text model (after clicking its large-file warning's 'Open Anyway' when shown)."
+                         % (hit, n))
+                L.append("")
+        if sec == "editable":
+            L.append("Both apps hold an editable buffer. Either may disable some features at this size (VS Code's "
+                     "editor.largeFileOptimizations; codeLess's per-buffer large-file flag, `is_large_file` in "
+                     "results.json).")
+            if "codeless" in apps:
+                hit, n = _viewer_counts(results, "codeless", "editable")
+                if n:
+                    L.append("codeLess runs that used the read-only viewer: %d/%d (must be 0)." % (hit, n))
+            L.append("")
+        if sec == "rss":
+            L.append("Reference only. Do not compare these across apps: shared pages (frameworks, Electron helpers "
+                     "mapping the same libraries) are counted once per process.")
+            L.append("")
+        if rows:
+            L.append("| Metric | " + " | ".join(labels[a] for a in apps) + " |")
+            L.append("|---|" + "---|" * len(apps))
+            L.extend(rows)
+            L.append("")
+        if has_huge_runs:
+            L.append("Per run (n=%d%s):" % (args.huge_iterations, ", fewer than %d - treat as qualitative" % MIN_ROBUST_N
+                                            if args.huge_iterations < MIN_ROBUST_N else ""))
+            L.append("")
+            L.append("| App | Outcome | Time to content (ms) | Warning shown after (ms) | phys_footprint after (MB) | Alive |")
+            L.append("|---|---|---|---|---|---|")
+            for a in apps:
+                for r in results["apps"][a].get("huge", []):
+                    o = r.get("open", {})
+                    m = r.get("memory_after_open") or r.get("memory_at_timeout") or {}
+                    L.append("| %s | %s | %s | %s | %s | %s |" % (
+                        labels[a], o.get("outcome"), o.get("open_ms"), o.get("placeholder_ms"), m.get("footprint_mb"),
+                        r.get("alive_at_end")))
+                    if o.get("placeholder_text"):
+                        L.append("|  | warning text: %s |  |  |  |  |" % o["placeholder_text"].replace("|", "/"))
+            L.append("")
+    notes = []
+    for sess in ("editable", "big"):
+        for a in apps:
+            for r in results["apps"][a].get(sess, []):
+                n = get(r, "open", "notifications")
+                if n:
+                    notes.append("%s (%s): %s" % (labels[a], sess, "; ".join(n)))
     if notes:
-        L.append("Notifications shown while opening the BIG file: " + " / ".join(sorted(set(notes))))
+        L.append("Notifications shown while opening files: " + " / ".join(sorted(set(notes))))
         L.append("")
-    L.append("Raw per-iteration data, process lists and method notes: `results.json`. Methodology: bench/README.md.")
+    L.append("Raw per-iteration data (including RSS), process lists and method notes: `results.json`. "
+             "Methodology: bench/README.md.")
     with open(path, "w") as f:
         f.write("\n".join(L) + "\n")
 
 
-def environment():
+def _ps_rows():
+    """All processes: [{pid, ppid, pcpu, rss_mb, name, comm}] sorted by %CPU (ps -r)."""
+    out = sh(["ps", "-Ao", "pid=,ppid=,pcpu=,rss=,comm=", "-r"])
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        try:
+            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "pcpu": float(parts[2]),
+                         "rss_mb": round(int(parts[3]) / 1024.0, 1), "comm": parts[4],
+                         "name": os.path.basename(parts[4].rstrip("/"))[:60]})
+        except ValueError:
+            continue
+    return rows
+
+
+def _is_heavy_name(name):
+    n = (name or "").lower()
+    return n in HEAVY_EXACT or any(n.startswith(p) for p in HEAVY_PREFIX)
+
+
+def machine_processes():
+    """(top 5 by CPU, other heavy processes) at this moment, excluding the harness itself, its children (ps/top) and
+    anything the harness launched. Ancestors of the harness (terminal, editor, agent) are kept and flagged: they do
+    compete with the apps under test."""
+    rows = _ps_rows()
+    by_pid = dict((r["pid"], r) for r in rows)
+    me = os.getpid()
+    ancestors = set()
+    p = by_pid.get(me, {}).get("ppid")
+    while p and p not in ancestors and p in by_pid and p != 1:
+        ancestors.add(p)
+        p = by_pid[p]["ppid"]
+    ours = set([me])
+    for l in LAUNCHED:
+        try:
+            ours.update(pm.app_pids(l.pid, l.marker))
+        except Exception:
+            pass
+    keep = []
+    for r in rows:
+        if r["pid"] in ours or r["ppid"] == me:
+            continue
+        keep.append({"pid": r["pid"], "pcpu": r["pcpu"], "rss_mb": r["rss_mb"], "name": r["name"],
+                     "harness_ancestor": r["pid"] in ancestors})
+    top = keep[:5]
+    heavy = [r for r in keep if _is_heavy_name(r["name"])]
+    return top, heavy
+
+
+def environment_snapshot(quiet_s=5):
+    """Hardware / OS / power / load / competing processes, recorded before the first launch."""
     def sysctl(k):
-        return sh(["sysctl", "-n", k])
+        out = sh(["sysctl", "-n", k])
+        return None if (not out or out.startswith("sysctl:") or out.startswith("error")) else out
     try:
         memgb = round(int(sysctl("hw.memsize")) / 1073741824.0, 1)
-    except ValueError:
+    except (TypeError, ValueError):
         memgb = None
+    batt = sh(["pmset", "-g", "batt"])
+    power = batt.splitlines()[0].strip() if batt else None
+    # Short-window load: macOS has no 5 s load average, so take top's all-core CPU usage over a quiet_s interval
+    # (the second sample of `top -l 2` covers exactly that interval), then the kernel's 1/5/15-minute averages.
+    busy = None
+    t0 = time.time()
+    out = sh(["top", "-l", "2", "-s", str(int(quiet_s)), "-n", "0"])
+    usage = [x for x in out.splitlines() if x.startswith("CPU usage:")]
+    if len(usage) >= 2:
+        try:
+            idle = float(usage[-1].split(",")[-1].strip().split("%")[0])
+            busy = round(100.0 - idle, 1)
+        except (ValueError, IndexError):
+            busy = None
+    sleep_until(t0 + quiet_s)
+    la = load_avg()
+    top, heavy = machine_processes()
+    reasons = []
+    if la and la[0] > IDLE_LOAD_LIMIT:
+        reasons.append("1-minute load average %.2f > %.1f" % (la[0], IDLE_LOAD_LIMIT))
+    if heavy:
+        names = sorted(set(p["name"] for p in heavy))
+        reasons.append("%d other heavy process(es) running: %s" % (len(heavy), ", ".join(names)))
     return {
         "cpu": sysctl("machdep.cpu.brand_string"),
         "ncpu": sysctl("hw.ncpu"),
+        "physical_cores": sysctl("hw.physicalcpu"),
+        "perf_cores": sysctl("hw.perflevel0.physicalcpu"),
+        "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
         "memory_gb": memgb,
         "macos": sh(["sw_vers", "-productVersion"]),
         "macos_build": sh(["sw_vers", "-buildVersion"]),
         "arch": platform.machine(),
         "python": platform.python_version(),
-        "load_avg_start": load_avg(),
-        "power_source": sh(["pmset", "-g", "batt"]).splitlines()[0] if sh(["pmset", "-g", "batt"]) else None,
+        "power_source": power,
+        "on_battery": bool(power and "Battery Power" in power),
+        "quiet_window_s": quiet_s,
+        "cpu_busy_percent_quiet_window": busy,
+        "load_avg_start": la,
+        "top_processes": top,
+        "heavy_processes": heavy,
+        "not_idle_reasons": reasons,
     }
 
 
@@ -891,7 +1219,10 @@ def build_codeless(out_dir):
     rid = "osx-arm64" if platform.machine() == "arm64" else "osx-x64"
     cmd = ["dotnet", "publish", os.path.join(REPO, "src", "codeLess.Avalonia", "codeLess.Avalonia.csproj"),
            "-c", "Release", "-r", rid, "--self-contained", "true", "-p:PublishSingleFile=true",
-           "-p:IncludeNativeLibrariesForSelfExtract=false", "-p:UseAppHost=true", "-o", out_dir, "--nologo"]
+           "-p:IncludeNativeLibrariesForSelfExtract=false", "-p:UseAppHost=true", "-o", out_dir, "--nologo",
+           # Do not leave MSBuild / Roslyn build servers running: they would compete with the apps under test (and
+           # show up as "other heavy processes" in the environment check).
+           "--disable-build-servers"]
     log("building codeLess (Release, %s) into %s ..." % (rid, out_dir))
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     if r.returncode != 0:
@@ -936,7 +1267,8 @@ def count_files(root):
 
 def main():
     ap = argparse.ArgumentParser(description="codeLess vs VS Code benchmark harness (macOS)")
-    ap.add_argument("-n", "--iterations", type=int, default=5)
+    ap.add_argument("-n", "--iterations", type=int, default=7,
+                    help="launches per metric (default 7; the report flags anything with n < %d)" % MIN_ROBUST_N)
     ap.add_argument("--apps", default="codeless", help="comma list: codeless,vscode (vscode also needs --include-vscode)")
     ap.add_argument("--include-vscode", action="store_true",
                     help="explicit opt-in to launch VS Code (heavy on small machines; a human should run this, see README)")
@@ -949,9 +1281,13 @@ def main():
     ap.add_argument("--settle", type=float, default=30, help="seconds after first frame before the idle memory sample")
     ap.add_argument("--cpu-window", type=float, default=30, help="idle CPU measurement window (s)")
     ap.add_argument("--ready-timeout", type=float, default=90)
-    ap.add_argument("--big-mb", type=float, default=100)
+    ap.add_argument("--editable-mb", type=float, default=40,
+                    help="like-for-like editable file size (MB); must stay below codeLess's %d MB read-only viewer "
+                         "threshold so both apps load an editable buffer" % CODELESS_VIEWER_THRESHOLD_MB)
+    ap.add_argument("--big-mb", type=float, default=100,
+                    help="large file (MB); codeLess opens it in the read-only viewer, so not like-for-like")
     ap.add_argument("--huge-mb", type=float, default=1024)
-    ap.add_argument("--huge-iterations", type=int, default=1)
+    ap.add_argument("--huge-iterations", type=int, default=3)
     ap.add_argument("--open-timeout", type=float, default=120, help="kill + record timeout for file opens (s)")
     ap.add_argument("--open-settle", type=float, default=5, help="seconds after first frame before opening the file")
     ap.add_argument("--post-open-settle", type=float, default=10, help="seconds after open before the memory sample")
@@ -960,6 +1296,7 @@ def main():
     ap.add_argument("--vscode-prof-timers", action="store_true",
                     help="extra launches with VS Code's --prof-append-timers (each takes >=15 s; VS Code then exits)")
     ap.add_argument("--skip-idle", action="store_true")
+    ap.add_argument("--skip-editable", action="store_true", help="skip the like-for-like editable file scenario")
     ap.add_argument("--skip-big", action="store_true")
     ap.add_argument("--skip-huge", action="store_true")
     ap.add_argument("--no-warmup", action="store_true", help="skip the discarded first launch of each app")
@@ -972,6 +1309,9 @@ def main():
 
     if platform.system() != "Darwin":
         raise SystemExit("macOS only")
+    if not args.skip_editable and args.editable_mb >= CODELESS_VIEWER_THRESHOLD_MB:
+        raise SystemExit("--editable-mb %g is not below codeLess's %d MB read-only viewer threshold: the scenario would "
+                         "not be like-for-like" % (args.editable_mb, CODELESS_VIEWER_THRESHOLD_MB))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     args.results_dir = os.path.abspath(args.results_dir or os.path.join(HERE, "results", stamp))
     os.makedirs(args.results_dir, exist_ok=True)
@@ -1008,10 +1348,21 @@ def main():
     if not os.path.isfile(args.file):
         raise SystemExit("file not found: %s" % args.file)
 
+    log("recording environment (%ds quiet window: load, CPU, other heavy processes) ..." % 5)
+    env = environment_snapshot(5)
+    log("machine: %s, %s GB RAM, %s cores, macOS %s; power: %s; load %s; CPU busy %s%% over 5 s" % (
+        env.get("cpu"), env.get("memory_gb"), env.get("ncpu"), env.get("macos"), env.get("power_source"),
+        env.get("load_avg_start"), env.get("cpu_busy_percent_quiet_window")))
+    for p in env["heavy_processes"]:
+        log("  other heavy process: %s" % _fmt_proc(p))
+    if env["not_idle_reasons"]:
+        log("MACHINE NOT IDLE: %s (results will carry this warning)" % "; ".join(env["not_idle_reasons"]))
+    if env["on_battery"]:
+        log("ON BATTERY POWER: connect AC power for publishable numbers")
     results = {
         "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "preliminary_note": args.note,
-        "environment": environment(),
+        "environment": env,
         "config": dict((k, v) for k, v in vars(args).items()),
         "workspace_file_count": count_files(args.workspace),
         "workspace_git_sha": sh(["git", "-C", args.workspace, "rev-parse", "HEAD"]),
@@ -1021,7 +1372,8 @@ def main():
     }
     for a in apps:
         info = a.info(built) if isinstance(a, CodeLess) else a.info()
-        results["apps"][a.name] = {"label": a.label, "info": info, "idle": [], "big": [], "huge": [], "warmup": []}
+        results["apps"][a.name] = {"label": a.label, "info": info, "idle": [], "editable": [], "big": [], "huge": [],
+                                   "warmup": []}
     log("results -> %s" % args.results_dir)
 
     generated = []
@@ -1047,21 +1399,27 @@ def main():
                             pt.append(r)
                         results["apps"][a.name]["prof_timers"] = pt
 
-        if not args.skip_big:
-            path, marker = ensure_logfile(args.files_dir, args.big_mb)
-            generated.append(path)
-            log("== open %s MB file (%d iterations) ==" % (args.big_mb, args.iterations))
-            for i in range(1, args.iterations + 1):
+        # File-open scenarios share one code path (gen_logfile generation, bench open hooks / `code -r`, timeouts).
+        scenarios = [
+            ("editable", args.editable_mb, args.iterations, args.skip_editable,
+             "like-for-like: both apps load an editable buffer"),
+            ("big", args.big_mb, args.iterations, args.skip_big,
+             "codeLess read-only viewer vs VS Code editable buffer, not like-for-like"),
+            ("huge", args.huge_mb, args.huge_iterations, args.skip_huge,
+             "codeLess read-only viewer vs VS Code editable buffer, not like-for-like"),
+        ]
+        for kind, megabytes, iterations, skip, what in scenarios:
+            if skip:
+                continue
+            path, marker = ensure_logfile(args.files_dir, megabytes)
+            if path not in generated:
+                generated.append(path)
+            log("== open %g MB file (%s; %d iteration(s), timeout %ss) ==" % (megabytes, what, iterations,
+                                                                               args.open_timeout))
+            for i in range(1, iterations + 1):
                 for a in apps:
-                    results["apps"][a.name]["big"].append(open_session(args, a, "big", i, path, marker, args.open_timeout))
-
-        if not args.skip_huge:
-            path, marker = ensure_logfile(args.files_dir, args.huge_mb)
-            generated.append(path)
-            log("== open %s MB file (%d iteration(s), timeout %ss) ==" % (args.huge_mb, args.huge_iterations, args.open_timeout))
-            for i in range(1, args.huge_iterations + 1):
-                for a in apps:
-                    results["apps"][a.name]["huge"].append(open_session(args, a, "huge", i, path, marker, args.open_timeout))
+                    results["apps"][a.name][kind].append(open_session(args, a, kind, i, path, marker,
+                                                                      args.open_timeout))
     finally:
         cleanup_all()
         results["finished_at"] = datetime.datetime.now().isoformat(timespec="seconds")
