@@ -10,7 +10,7 @@ namespace codeLess.Studio
     {
         public string Key = "";
         public string Label = "";
-        /// <summary>"120 / 200" or "1,800 · unlimited".</summary>
+        /// <summary>"120 / 200", "1,800 · unlimited" or "40 requests · uses credits".</summary>
         public string Text = "";
         /// <summary>0..1 for limited counters, -1 for unlimited ones.</summary>
         public double Fraction = -1;
@@ -49,6 +49,9 @@ namespace codeLess.Studio
         public const string SignInButtonText = "Sign in to Rymiq AI";
         public const string ByokAlternativeText = "Or use your own API keys or local Ollama — free, forever (BYOK)";
         public const string UpgradeHint = "Upgrade";
+        public const string CopyCodeButtonText = "Copy code";
+        /// <summary>Progress line under the code while the IDE waits for the browser.</summary>
+        public const string WaitingForBrowserText = "Waiting for you to approve in the browser…";
 
         /// <summary>Status bar text: "Rymiq · &lt;Plan label&gt;" when signed in, "Sign in" (only when Rymiq is the active provider) or null (hidden).</summary>
         public static string StatusBarText(RymiqAccountSnapshot s, bool activeProviderIsRymiq)
@@ -99,7 +102,8 @@ namespace codeLess.Studio
         public static string FormatMicros(long micros)
         {
             decimal dollars = micros / 1000000m;
-            return "$" + dollars.ToString(dollars != 0 && Math.Abs(dollars) < 0.01m ? "0.0000" : "#,0.00", CultureInfo.InvariantCulture);
+            if (dollars > 0 && dollars < 0.01m) return "<$0.01";
+            return "$" + dollars.ToString("#,0.00", CultureInfo.InvariantCulture);
         }
 
         public static string FormatCount(long n)
@@ -127,11 +131,19 @@ namespace codeLess.Studio
             foreach (RymiqUsageMeter u in s.Usage)
             {
                 if (u == null || string.IsNullOrEmpty(u.Key)) continue;
+                // A tier this plan doesn't include (the server marks it unavailable) has nothing to count.
+                RymiqModelInfo tier = FindModel(u.Key, s.Models);
+                if (tier != null && !tier.Available && u.Used == 0) continue;
                 RymiqUsageRow r = new RymiqUsageRow();
                 r.Key = u.Key;
                 r.Label = UsageLabel(u.Key, s.Models);
                 r.IsUnlimited = u.IsUnlimited;
-                if (u.IsUnlimited)
+                if (u.Billing == "credits" && !u.Limit.HasValue)
+                {
+                    r.Text = FormatCount(u.Used) + (u.Used == 1 ? " request" : " requests") + " · uses credits";
+                    r.Fraction = -1;
+                }
+                else if (u.IsUnlimited)
                 {
                     r.Text = FormatCount(u.Used) + " · unlimited";
                     r.Fraction = -1;
@@ -145,6 +157,15 @@ namespace codeLess.Studio
                 rows.Add(r);
             }
             return rows;
+        }
+
+        private static RymiqModelInfo FindModel(string key, List<RymiqModelInfo> models)
+        {
+            if (models == null) return null;
+            string asTier = (key ?? "").Trim().ToLowerInvariant().Replace('_', '-');
+            foreach (RymiqModelInfo m in models)
+                if (m != null && string.Equals(m.Id, asTier, StringComparison.OrdinalIgnoreCase)) return m;
+            return null;
         }
 
         /// <summary>"high_thinking" -> the server's "High Thinking" label; other keys are title-cased ("autocomplete" -> "Autocomplete").</summary>
@@ -215,14 +236,15 @@ namespace codeLess.Studio
             return (code ?? "").Trim().ToUpperInvariant();
         }
 
-        /// <summary>Label above the user code in the sign-in panels (the browser page asks the user to type it).</summary>
-        public const string EnterCodeLabel = "Enter this code in your browser:";
+        /// <summary>Label above the user code in the sign-in panels. On the computer that started the sign-in the browser
+        /// approves with one click; it asks for the code only when opened elsewhere (another network).</summary>
+        public const string EnterCodeLabel = "Approve the sign-in in your browser. If it asks for a code, enter:";
 
-        /// <summary>"Enter this code in your browser: KQ7M-4HXT" ("" without a code).</summary>
+        /// <summary>"Approve in your browser · code KQ7M-4HXT" ("" without a code).</summary>
         public static string EnterCodeText(string code)
         {
             string c = FormatUserCode(code);
-            return c.Length == 0 ? "" : EnterCodeLabel + " " + c;
+            return c.Length == 0 ? "" : "Approve in your browser · code " + c;
         }
 
         /// <summary>Notification text for a session that ended without the user signing out (null for a normal sign-out).</summary>

@@ -140,6 +140,8 @@ namespace codeLess.Avalonia.Tests
             Assert.DoesNotContain("Confirm", signing);
             Assert.Contains("in your browser", signing);
             Assert.Contains("Copy sign-in link", signing);
+            Assert.Contains(RymiqAccountView.CopyCodeButtonText, signing);
+            Assert.Contains(RymiqAccountView.WaitingForBrowserText, signing);
             Assert.Contains("Open browser again", signing);
             Assert.Contains("Cancel", signing);
             Assert.Equal("Rymiq · Signing in…", w.RymiqStatusItemText);
@@ -148,6 +150,8 @@ namespace codeLess.Avalonia.Tests
             Assert.True(await WaitUntil(() => w.RymiqAccountPanelState == "signedIn" && w.RymiqAccountPanelText.Contains("(srv)")), w.RymiqAccountPanelText);
             string t = w.RymiqAccountPanelText;
             Assert.Contains("Plan A", t);
+            Assert.Contains("40 requests · uses credits", t);     // credit-billed tier, not "unlimited"
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(t, "uses credits"));  // High Thinking is off this plan: no row
             Assert.Contains("Dec 31, 2026", t);
             Assert.Contains("$1.23 of $9.99 used", t);
             Assert.Contains("120 / 200", t);

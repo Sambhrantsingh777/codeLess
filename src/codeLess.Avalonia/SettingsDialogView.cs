@@ -332,7 +332,7 @@ namespace codeLess.AvaloniaApp
                 else if (snap.State == RymiqAccountState.SigningIn)
                 {
                     var p = acct.PendingSignInPrompt;
-                    rymiqStatus.Text = p == null || string.IsNullOrEmpty(p.UserCode) ? "Starting sign-in…" : "Confirm code " + RymiqAccountView.FormatUserCode(p.UserCode) + " in your browser";
+                    rymiqStatus.Text = p == null || string.IsNullOrEmpty(p.UserCode) ? "Starting sign-in…" : RymiqAccountView.EnterCodeText(p.UserCode);
                     rymiqBtn.IsVisible = false;
                     rymiqCancel.IsVisible = true;
                 }

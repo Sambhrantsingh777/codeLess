@@ -419,16 +419,19 @@ namespace codeLess.AvaloniaApp
             }
             var spinRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             spinRow.Children.Add(new ProgressBar { IsIndeterminate = true, Width = 120, Height = 4, VerticalAlignment = VerticalAlignment.Center });
-            spinRow.Children.Add(RymiqText("Waiting for you to enter the code in the browser…", secondary: true, size: UiTokens.FontSmall));
+            spinRow.Children.Add(RymiqText(RymiqAccountView.WaitingForBrowserText, secondary: true, size: UiTokens.FontSmall));
             stack.Children.Add(spinRow);
             var row = new WrapPanel { Orientation = Orientation.Horizontal };
             string url = prompt?.LoginUrl;
             bool hasUrl = RymiqEndpoints.IsSafeLoginUrl(url);
+            string userCode = RymiqAccountView.FormatUserCode(prompt?.UserCode);
+            var copyCode = RymiqButton("RymiqCopyCodeBtn", RymiqAccountView.CopyCodeButtonText, () => { if (userCode.Length > 0) _ = CopyPathToClipboardAsync(userCode); }, false);
+            copyCode.IsEnabled = userCode.Length > 0;
             var copy = RymiqButton("RymiqCopyLinkBtn", "Copy sign-in link", () => { if (hasUrl) _ = CopyPathToClipboardAsync(url); }, false);
             var reopen = RymiqButton("RymiqOpenBrowserBtn", "Open browser again", () => { if (hasUrl) { var o = acct.BrowserOpener; try { o?.Invoke(url); } catch { } } }, false);
             var cancel = RymiqButton("RymiqCancelSignInBtn", "Cancel", () => acct.CancelSignIn(), false);
             copy.IsEnabled = reopen.IsEnabled = hasUrl;
-            foreach (var b in new[] { copy, reopen, cancel }) { b.Margin = new Thickness(0, 0, 8, 6); row.Children.Add(b); }
+            foreach (var b in new[] { copyCode, copy, reopen, cancel }) { b.Margin = new Thickness(0, 0, 8, 6); row.Children.Add(b); }
             stack.Children.Add(row);
             return stack;
         }

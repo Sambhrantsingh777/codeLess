@@ -813,8 +813,12 @@ namespace codeLess.Studio
                 Label code = AddText(RymiqAccountView.FormatUserCode(p.UserCode), false, 20f, true);
                 code.Font = new Font("Consolas", 22f, FontStyle.Bold);
             }
-            ProgressBar spin = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 30, Size = new Size(160, 6), Margin = new Padding(0, 4, 0, 8) };
+            ProgressBar spin = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 30, Size = new Size(160, 6), Margin = new Padding(0, 4, 0, 4) };
             body.Controls.Add(spin);
+            AddText(RymiqAccountView.WaitingForBrowserText, true, 8.5f, false);
+            string userCode = p != null ? RymiqAccountView.FormatUserCode(p.UserCode) : "";
+            Button copyCode = MakeButton(RymiqAccountView.CopyCodeButtonText, false, delegate { if (userCode.Length > 0) { try { Clipboard.SetText(userCode); } catch { } } });
+            copyCode.Enabled = userCode.Length > 0;
             string url = p != null ? p.LoginUrl : null;
             bool hasUrl = RymiqEndpoints.IsSafeLoginUrl(url);
             Button copy = MakeButton("Copy sign-in link", false, delegate { if (hasUrl) { try { Clipboard.SetText(url); } catch { } } });
@@ -825,7 +829,7 @@ namespace codeLess.Studio
                 try { if (o != null) o(url); } catch { }
             });
             copy.Enabled = reopen.Enabled = hasUrl;
-            AddButtons(copy, reopen, MakeButton("Cancel", false, acct.CancelSignIn));
+            AddButtons(copyCode, copy, reopen, MakeButton("Cancel", false, acct.CancelSignIn));
         }
 
         private void BuildSignedIn(RymiqAccountService acct, RymiqAccountSnapshot snap)

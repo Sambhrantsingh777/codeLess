@@ -51,6 +51,25 @@ namespace codeLess.Avalonia.Tests
         }
 
         [Fact]
+        public void CreditBilledTiers_AreNotUnlimited_AndTiersOffThePlanAreHidden()
+        {
+            var s = new RymiqAccountSnapshot { State = RymiqAccountState.SignedIn };
+            s.Models.Add(new RymiqModelInfo { Id = "balanced", Label = "Balanced" });
+            s.Models.Add(new RymiqModelInfo { Id = "high-thinking", Label = "High Thinking", Available = false });
+            s.Usage.Add(new RymiqUsageMeter { Key = "balanced", Used = 2, Limit = null, Billing = "credits" });
+            s.Usage.Add(new RymiqUsageMeter { Key = "high_thinking", Used = 0, Limit = null, Billing = "credits" });
+            var rows = RymiqAccountView.UsageRows(s);
+            Assert.Single(rows);
+            Assert.Equal("2 requests · uses credits", rows[0].Text);
+            Assert.False(rows[0].IsUnlimited);
+            Assert.DoesNotContain(rows, r => r.Text.Contains("unlimited"));
+
+            Assert.Equal("<$0.01", RymiqAccountView.FormatMicros(300));
+            Assert.Equal("$0.00", RymiqAccountView.FormatMicros(0));
+            Assert.Equal("Approve in your browser · code KQ7M-4HXT", RymiqAccountView.EnterCodeText("kq7m-4hxt"));
+        }
+
+        [Fact]
         public void Credits_Usage_Period_AreFormattedFromServerValues()
         {
             var s = Signed();

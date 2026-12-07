@@ -161,6 +161,8 @@ namespace codeLess.Avalonia.Tests
                 ["credits"] = new Dictionary<string, object> { ["used_micros"] = 1230000, ["included_micros"] = 9990000 },
                 ["autocomplete"] = new Dictionary<string, object> { ["used"] = 1800, ["limit"] = null },
                 ["economy"] = new Dictionary<string, object> { ["used"] = 120, ["limit"] = 200 },
+                ["balanced"] = new Dictionary<string, object> { ["used"] = 40, ["billing"] = "credits" },
+                ["high_thinking"] = new Dictionary<string, object> { ["used"] = 0, ["billing"] = "credits" },
             },
             ["models"] = new object[]
             {

@@ -23,12 +23,12 @@ IDE                                   API                                  Brows
  | challenge = b64url(sha256(verifier))|                                      |
  |-- POST /auth/start ---------------->|  creates request (short-lived)       |
  |<- {request_id, user_code, login_url}|                                      |
- | shows "Enter this code in your      |                                      |
- |  browser: KQ7M-4HXT"                |                                      |
+ | shows "Approve in your browser;     |                                      |
+ |  if it asks for a code: KQ7M-4HXT"  |                                      |
  |-- open login_url in default browser ------------------------------------->|  /ide-login?request=<id>
  |                                     |<- GET /auth/request/{id} (user JWT) -|  (log in / sign up first)
- |                                     |<- POST /auth/approve (user JWT) -----|  user TYPES the code shown
- |                                     |    {request_id, user_code}           |  in the IDE + approves device
+ |                                     |<- POST /auth/approve (user JWT) -----|  same network: one click;
+ |                                     |    {request_id, user_code?}          |  else user TYPES the IDE's code
  |-- POST /auth/poll {id, verifier} -->|  sha256(verifier)==challenge?        |
  |<- {access_token, refresh_token,...} |  one-shot: request consumed          |
 ```
@@ -44,16 +44,17 @@ Response 200:
 {"request_id": "<43-char urlsafe>", "user_code": "KQ7M-4HXT", "login_url": "https://rymiqai.savatarr.com/ide-login?request=<request_id>",
  "poll_interval": 2, "expires_in": 600}
 ```
-`user_code` is shown **only in the IDE** ("Enter this code in your browser: KQ7M-4HXT"). The browser never receives
-it: the user must type it on the approve page, so a sign-in link someone else started and forwarded cannot be
-approved by clicking alone.
+`user_code` is shown **only in the IDE** (with a "Copy code" button). The browser never receives it. When the
+browser is on the network that started the sign-in (the usual case: IDE and browser on one computer) the approve
+page is a single **Authorize** click; from any other network the user must type the code, so a sign-in link someone
+else started and forwarded cannot be approved by clicking alone.
 
 ### Browser side (customer JWT in `x-auth-token`)
 - `GET /auth/request/{request_id}` → `{"request_id", "client": {...}, "status": "pending|approved|denied|consumed|expired",
-  "same_network": bool, "created_at", "expires_at"}` (404 if unknown/expired). It does **not** return `user_code`.
+  "same_network": bool, "code_required": bool, "created_at", "expires_at"}` (404 if unknown/expired). It does **not** return `user_code`.
   `client` is self-reported by the device and unverified; the page labels it "as reported".
-- `POST /auth/approve` `{"request_id", "user_code"}` → `{"ok": true}`. The typed code is compared ignoring case, spaces
-  and `-`. Errors: 400 `invalid_user_code` (with `"attempts_left": n`); the 5th wrong code ends the request → 410
+- `POST /auth/approve` `{"request_id", "user_code"}` → `{"ok": true}`. `user_code` may be empty when
+  `code_required` is false (same network); a code that is sent is always checked, ignoring case, spaces and `-`. Errors: 400 `invalid_user_code` (with `"attempts_left": n`); the 5th wrong code ends the request → 410
   `too_many_attempts` (status becomes `denied`, so the IDE's poll gets 403 `denied`); 409 `not_pending`; 403
   `account_suspended`; 403 `signups_closed` (new sign-ups paused). Binds the request to the user (workspace owner
   resolved server-side).

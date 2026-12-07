@@ -30,7 +30,9 @@ namespace codeLess.Studio
         public string Key = "";
         public long Used;
         public long? Limit;
-        public bool IsUnlimited { get { return !Limit.HasValue; } }
+        /// <summary>"credits" when the counter has no request limit because it draws on the credit pool ("" otherwise).</summary>
+        public string Billing = "";
+        public bool IsUnlimited { get { return !Limit.HasValue && Billing != "credits"; } }
     }
 
     /// <summary>Immutable copy of the account state for the UI (safe to keep and read from any thread).</summary>
@@ -82,7 +84,7 @@ namespace codeLess.Studio
         public bool IsSignedIn { get { return State == RymiqAccountState.SignedIn; } }
     }
 
-    /// <summary>Shown while the browser sign-in is pending: "Enter this code in your browser: KQ7M-4HXT" + a "Copy link" button.</summary>
+    /// <summary>Shown while the browser sign-in is pending: approve in the browser (code KQ7M-4HXT if it asks) + "Copy code" / "Copy link".</summary>
     public sealed class RymiqSignInPrompt
     {
         public string RequestId = "";
@@ -315,7 +317,7 @@ namespace codeLess.Studio
                 s.DailyFairUseResetsAt = m.DailyFairUseResetsAt;
                 s.PeriodStart = m.PeriodStart; s.PeriodEnd = m.PeriodEnd;
                 s.CreditsUsedMicros = m.CreditsUsedMicros; s.CreditsIncludedMicros = m.CreditsIncludedMicros;
-                foreach (RymiqUsageMeter u in m.Usage) { RymiqUsageMeter c = new RymiqUsageMeter(); c.Key = u.Key; c.Used = u.Used; c.Limit = u.Limit; s.Usage.Add(c); }
+                foreach (RymiqUsageMeter u in m.Usage) { RymiqUsageMeter c = new RymiqUsageMeter(); c.Key = u.Key; c.Used = u.Used; c.Limit = u.Limit; c.Billing = u.Billing; s.Usage.Add(c); }
                 foreach (RymiqModelInfo mi in m.Models) s.Models.Add(CopyModel(mi));
                 s.AutocompleteEnabled = m.AutocompleteEnabled; s.PremiumModels = m.PremiumModels;
                 s.MaxInputTokens = m.MaxInputTokens; s.RequestsPerMinute = m.RequestsPerMinute; s.ConcurrentStreams = m.ConcurrentStreams;
@@ -1199,6 +1201,7 @@ namespace codeLess.Studio
                     m.Key = kv.Key;
                     m.Used = RymiqJson.GetLong(u, "used", 0);
                     m.Limit = RymiqJson.GetLong(u, "limit");
+                    m.Billing = (RymiqJson.GetString(u, "billing") ?? "").Trim().ToLowerInvariant();
                     s.Usage.Add(m);
                 }
             }
