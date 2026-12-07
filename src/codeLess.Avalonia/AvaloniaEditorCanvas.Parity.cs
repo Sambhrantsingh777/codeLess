@@ -69,7 +69,7 @@ namespace codeLess.AvaloniaApp
             var parts = ann.GetSegmentParts();
             if (parts == null) return;
             double x = ax;
-            var sepBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, (byte)150));
+            var sepBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, (byte)150));
             for (int i = 0; i < parts.Length; i++)
             {
                 if (x > codeAreaRight - 30) break;
@@ -81,7 +81,7 @@ namespace codeLess.AvaloniaApp
                 }
                 var p = parts[i];
                 bool hot = ReferenceEquals(p, hoveredAnnotation);
-                IBrush br = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.AccentPrimary, (byte)(hot ? 255 : 205)));
+                IBrush br = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.AccentPrimary, (byte)(hot ? 255 : 205)));
                 var ft = new FormattedText(p.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedUiFontBold, FontSizePx - 1.5, br);
                 ft.MaxTextWidth = Math.Max(20, codeAreaRight - x - 8);
                 ft.MaxLineCount = 1;

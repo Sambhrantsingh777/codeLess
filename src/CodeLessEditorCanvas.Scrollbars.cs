@@ -180,7 +180,8 @@ namespace codeLess.Studio
             wfVGeom = EditorScrollbar.Vertical(0, h, idx.TotalRows, visRows, TopRowExactWF(buf)); // fractional: moves with the pixels
             bool show = SliderShownWF;
 
-            using (SolidBrush border = new SolidBrush(UiTokens.OverviewRulerBorder(th)))
+            SolidBrush border;
+            using (GdiDrawCache.Brush(UiTokens.OverviewRulerBorder(th), out border))
                 g.FillRectangle(border, x, 0, 1, h);
 
             // overview ruler marks, same scale as the slider
@@ -231,7 +232,8 @@ namespace codeLess.Studio
             if (show && wfVGeom.Visible)
             {
                 Color c = wfVDrag ? UiTokens.ScrollbarSliderActive(th) : (wfOverVBar ? UiTokens.ScrollbarSliderHover(th) : UiTokens.ScrollbarSlider(th));
-                using (SolidBrush sb = new SolidBrush(c))
+                SolidBrush sb;
+                using (GdiDrawCache.Brush(c, out sb))
                     g.FillRectangle(sb, x + 1, (float)wfVGeom.ThumbStart, VScrollWidthWF - 1, (float)wfVGeom.ThumbLength);
             }
 
@@ -251,7 +253,8 @@ namespace codeLess.Studio
                     if (show)
                     {
                         Color c = wfHDrag ? UiTokens.ScrollbarSliderActive(th) : (wfOverHBar ? UiTokens.ScrollbarSliderHover(th) : UiTokens.ScrollbarSlider(th));
-                        using (SolidBrush sb = new SolidBrush(c))
+                        SolidBrush sb;
+                        using (GdiDrawCache.Brush(c, out sb))
                             g.FillRectangle(sb, (float)wfHGeom.ThumbStart, h - HScrollHeightWF, (float)wfHGeom.ThumbLength, HScrollHeightWF);
                     }
                 }

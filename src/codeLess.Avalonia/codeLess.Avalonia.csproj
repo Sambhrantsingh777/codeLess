@@ -16,7 +16,21 @@
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
+    <!-- Release packages ship precompiled (ReadyToRun) code for codeLess and Avalonia, so a cold start does not JIT the
+         UI stack first; tiered compilation still re-optimises hot methods. Only applies to RID-specific publishes. -->
+    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <!-- Single-file publishes default to one composite image that recompiles the whole framework (+90 MB); the framework
+         already ships precompiled, so only compile our assemblies and Avalonia. -->
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <SelfContainedComposite>false</SelfContainedComposite>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Not on the startup path (Roslyn is loaded on demand for C# checks; Win32 backend is unused off Windows):
+         left as IL so ReadyToRun only adds size where it buys startup time. -->
+    <PublishReadyToRunExclude Include="Microsoft.CodeAnalysis.dll;Microsoft.CodeAnalysis.CSharp.dll" />
+    <PublishReadyToRunExclude Include="Avalonia.Win32.dll" Condition="!$(RuntimeIdentifier.StartsWith('win'))" />
+  </ItemGroup>
 
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />

@@ -487,14 +487,13 @@ namespace codeLess.AvaloniaApp
                 var include = GlobPathFilter.Parse(options.IncludePattern, root);
                 var exclude = GlobPathFilter.Parse(options.ExcludePattern, root);
                 var walkRoots = include.GetLiteralRootDirectories() ?? roots;
-                var files = WorkspaceSearchEngine.EnumerateSearchFiles(walkRoots, root, excluded, include, exclude, 200000, cts.Token);
-                foreach (string lf in looseFiles)
+                var extras = looseFiles.Where(lf =>
                 {
                     string rel = Path.GetFileName(lf);
-                    if ((include.IsEmpty || include.IsMatch(lf, rel)) && !(exclude.IsMatch(lf, rel)) && !files.Contains(lf, PathKeyComparer))
-                        files.Add(lf);
-                }
-                return WorkspaceSearchEngine.Search(root, files, q, options, cts.Token, onFile);
+                    return (include.IsEmpty || include.IsMatch(lf, rel)) && !exclude.IsMatch(lf, rel);
+                }).ToList();
+                // Walk and search overlap: results stream (in path order) while later folders are still being listed.
+                return WorkspaceSearchEngine.SearchWorkspace(walkRoots, root, excluded, include, exclude, 200000, extras, q, options, cts.Token, onFile);
             }
 
             if (!AvaloniaTerminalEmulatorControl.IsDesktopRuntime)

@@ -61,7 +61,8 @@ namespace codeLess.Studio
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             if (hot && ann.IsAction)
             {
-                using (Pen p = new Pen(c))
+                Pen p;
+                using (GdiDrawCache.Pen(c, out p))
                     g.DrawLine(p, x, y + LineHeight - 3, x + w - 2, y + LineHeight - 3);
             }
             AnnotationHit hit = new AnnotationHit();

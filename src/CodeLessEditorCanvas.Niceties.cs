@@ -216,7 +216,8 @@ namespace codeLess.Studio
                 List<int> cols = EditorIndentGuides.GuideColumns(buf.Lines, docLine, tab, wfSession.Brackets.Profile.IndentBased);
                 if (cols.Count > 0)
                 {
-                    using (Pen pen = new Pen(UiTokens.IndentGuide(th, th.BgEditor)))
+                    Pen pen;
+                    using (GdiDrawCache.Pen(UiTokens.IndentGuide(th, th.BgEditor), out pen))
                     using (Pen active = new Pen(UiTokens.IndentGuideActive(th, th.BgEditor)))
                     {
                         foreach (int c in cols)
@@ -299,7 +300,8 @@ namespace codeLess.Studio
             EditorOccurrences.FindInLine(fullLineText, docLine, wfOccTarget, wfOccWhole, true, matches);
             if (matches.Count == 0) return;
             Color borderColor = UiTokens.WordHighlightBorder(th);
-            using (SolidBrush fill = new SolidBrush(wfOccWhole ? UiTokens.WordHighlightBackground(th) : UiTokens.SelectionHighlightBackground(th)))
+            SolidBrush fill;
+            using (GdiDrawCache.Brush(wfOccWhole ? UiTokens.WordHighlightBackground(th) : UiTokens.SelectionHighlightBackground(th), out fill))
             using (Pen border = new Pen(borderColor))
             {
                 foreach (OccurrenceMatch m in matches)
@@ -352,7 +354,8 @@ namespace codeLess.Studio
             StudioTheme th = owner.Theme;
             int effScrollLeft = buf.WordWrap ? 0 : buf.ScrollLeftCol;
             int bottom = sticky.Count * LineHeight + 4;
-            using (SolidBrush bg = new SolidBrush(UiTokens.StickyScrollBackground(th)))
+            SolidBrush bg;
+            using (GdiDrawCache.Brush(UiTokens.StickyScrollBackground(th), out bg))
             using (SolidBrush hover = new SolidBrush(UiTokens.StickyScrollHover(th)))
             using (SolidBrush gutter = new SolidBrush(th.BgSidebar))
             using (Pen divider = new Pen(th.BorderSubtle))

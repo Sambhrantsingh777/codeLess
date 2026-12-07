@@ -560,7 +560,8 @@ namespace codeLess.Studio
         {
             int sub = TopSubPixelsWF(buf);
             int effLeft = buf.WordWrap ? 0 : buf.ScrollLeftCol;
-            using (SolidBrush cb = new SolidBrush(color))
+            SolidBrush cb;
+            using (GdiDrawCache.Brush(color, out cb))
             {
                 for (int r = 0; r < lastPaintedRows.Count; r++)
                 {
@@ -616,6 +617,48 @@ namespace codeLess.Studio
         {
             RestartCaretBlinkWF();
             Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// GDI+ brushes and pens for the editor's paint code. Every paint used to create (and dispose) ~70 native brush / pen
+    /// objects, several inside per-row loops; the cached ones live for the process. <c>using (GdiDrawCache.Brush(c, out b))</c>
+    /// keeps the call sites' using-blocks: the returned token's Dispose does nothing. UI thread only. STRICT C# 5.
+    /// </summary>
+    internal static class GdiDrawCache
+    {
+        private sealed class NoOp : IDisposable { public void Dispose() { } }
+        private static readonly IDisposable Token = new NoOp();
+        private static readonly Dictionary<int, SolidBrush> brushes = new Dictionary<int, SolidBrush>();
+        private static readonly Dictionary<long, Pen> pens = new Dictionary<long, Pen>();
+
+        public static IDisposable Brush(Color c, out SolidBrush brush)
+        {
+            int key = c.ToArgb();
+            if (!brushes.TryGetValue(key, out brush))
+            {
+                if (brushes.Count > 512) brushes.Clear(); // dropped brushes are left to the finalizer (may still be in use this paint)
+                brush = new SolidBrush(Color.FromArgb(key));
+                brushes[key] = brush;
+            }
+            return Token;
+        }
+
+        public static IDisposable Pen(Color c, out Pen pen)
+        {
+            return Pen(c, 1f, out pen);
+        }
+
+        public static IDisposable Pen(Color c, float width, out Pen pen)
+        {
+            long key = ((long)c.ToArgb() << 32) ^ (long)BitConverter.ToInt32(BitConverter.GetBytes(width), 0);
+            if (!pens.TryGetValue(key, out pen))
+            {
+                if (pens.Count > 512) pens.Clear();
+                pen = new Pen(Color.FromArgb(c.ToArgb()), width);
+                pens[key] = pen;
+            }
+            return Token;
         }
     }
 }

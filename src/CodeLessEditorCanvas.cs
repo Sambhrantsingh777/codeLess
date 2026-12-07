@@ -247,7 +247,8 @@ namespace codeLess.Studio
             {
                 if (Theme != null)
                 {
-                    using (Pen bp = new Pen(Theme.BorderSubtle, 1f))
+                    Pen bp;
+                    using (GdiDrawCache.Pen(Theme.BorderSubtle, 1f, out bp))
                         e.Graphics.DrawLine(bp, 0, breadcrumbBar.Height - 1, breadcrumbBar.Width, breadcrumbBar.Height - 1);
                 }
             };
@@ -351,7 +352,8 @@ namespace codeLess.Studio
             {
                 if (Theme != null)
                 {
-                    using (Pen bp = new Pen(Theme.BorderSubtle, 1f))
+                    Pen bp;
+                    using (GdiDrawCache.Pen(Theme.BorderSubtle, 1f, out bp))
                         e.Graphics.DrawLine(bp, 0, findBar.Height - 1, findBar.Width, findBar.Height - 1);
                 }
             };
@@ -608,7 +610,8 @@ namespace codeLess.Studio
             };
             diffBanner.Paint += (s, e) =>
             {
-                using (Pen ep = new Pen(Color.FromArgb(40, 110, 85), 1f))
+                Pen ep;
+                using (GdiDrawCache.Pen(Color.FromArgb(40, 110, 85), 1f, out ep))
                     e.Graphics.DrawLine(ep, 0, diffBanner.Height - 1, diffBanner.Width, diffBanner.Height - 1);
             };
 
@@ -711,9 +714,11 @@ namespace codeLess.Studio
                     e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     using (GraphicsPath gp = StudioTheme.CreateRoundRect(new Rectangle(0, 0, ctrlKPanel.Width - 1, ctrlKPanel.Height - 1), 6))
                     {
-                        using (SolidBrush bg = new SolidBrush(Theme.BgElevated))
+                        SolidBrush bg;
+                        using (GdiDrawCache.Brush(Theme.BgElevated, out bg))
                             e.Graphics.FillPath(bg, gp);
-                        using (Pen bp = new Pen(Theme.AccentPrimary, 1.4f))
+                        Pen bp;
+                        using (GdiDrawCache.Pen(Theme.AccentPrimary, 1.4f, out bp))
                             e.Graphics.DrawPath(bp, gp);
                     }
                     e.Graphics.SmoothingMode = SmoothingMode.Default;
@@ -939,7 +944,8 @@ namespace codeLess.Studio
             if (e.Index < 0 || e.Index >= autocompleteList.Items.Count) return;
             bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
             Color bg = selected ? Theme.AccentPrimary : Theme.BgElevated;
-            using (SolidBrush b = new SolidBrush(bg))
+            SolidBrush b;
+            using (GdiDrawCache.Brush(bg, out b))
                 e.Graphics.FillRectangle(b, e.Bounds);
 
             string raw = autocompleteList.Items[e.Index].ToString();
@@ -948,7 +954,8 @@ namespace codeLess.Studio
             Color badgeColor = Theme.FgSecondary;
             if (raw.EndsWith(" (snippet)")) { badge = "snip"; badgeColor = Theme.AccentSecondary; }
 
-            using (SolidBrush bb = new SolidBrush(selected ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(45, badgeColor)))
+            SolidBrush bb;
+            using (GdiDrawCache.Brush(selected ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(45, badgeColor), out bb))
                 e.Graphics.FillRectangle(bb, e.Bounds.X + 4, e.Bounds.Y + 3, 34, e.Bounds.Height - 6);
 
             TextRenderer.DrawText(e.Graphics, badge, AutocompleteBadgeFont,
@@ -1015,11 +1022,13 @@ namespace codeLess.Studio
                         {
                             Size kSz = TextRenderer.MeasureText(part, fKey, new Size(200, 24), TextFormatFlags.NoPadding);
                             Rectangle pillR = new Rectangle(kx, rowY + 2, kSz.Width + 12, 20);
-                            using (SolidBrush kb = new SolidBrush(t.BgElevated))
+                            SolidBrush kb;
+                            using (GdiDrawCache.Brush(t.BgElevated, out kb))
                                 g.FillRectangle(kb, pillR);
                             TextRenderer.DrawText(g, part, fKey, pillR, t.FgSecondary,
                                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                            using (Pen kp = new Pen(t.BorderSubtle, 1f))
+                            Pen kp;
+                            using (GdiDrawCache.Pen(t.BorderSubtle, 1f, out kp))
                                 g.DrawRectangle(kp, pillR.X, pillR.Y, pillR.Width - 1, pillR.Height - 1);
                             kx += pillR.Width + 5;
                         }
@@ -1427,7 +1436,8 @@ namespace codeLess.Studio
                     int thumbH = Math.Max(28, (int)(trackH * ((double)clientH / welcomeContentHeight)));
                     int maxScroll = Math.Max(1, welcomeContentHeight - clientH);
                     int thumbY = 4 + (int)((trackH - thumbH) * ((double)welcomeScrollOffset / maxScroll));
-                    using (SolidBrush tb = new SolidBrush(Color.FromArgb(110, t.FgMuted)))
+                    SolidBrush tb;
+                    using (GdiDrawCache.Brush(Color.FromArgb(110, t.FgMuted), out tb))
                         e.Graphics.FillRectangle(tb, trackX, thumbY, trackW, thumbH);
                 }
             };
@@ -1465,16 +1475,19 @@ namespace codeLess.Studio
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (GraphicsPath gp = StudioTheme.CreateRoundRect(new Rectangle(0, 0, card.Width - 1, card.Height - 1), 6))
                 {
-                    using (SolidBrush b = new SolidBrush(bg))
+                    SolidBrush b;
+                    using (GdiDrawCache.Brush(bg, out b))
                         e.Graphics.FillPath(b, gp);
                     Color borderCol = hovered ? t.AccentPrimary : (accentHighlight ? StudioTheme.Blend(bg, t.AccentPrimary, 0.45) : t.BorderSubtle);
-                    using (Pen p = new Pen(borderCol, 1f))
+                    Pen p;
+                    using (GdiDrawCache.Pen(borderCol, 1f, out p))
                         e.Graphics.DrawPath(p, gp);
                 }
                 e.Graphics.SmoothingMode = SmoothingMode.Default;
                 if (accentHighlight)
                 {
-                    using (SolidBrush bar = new SolidBrush(t.AccentPrimary))
+                    SolidBrush bar;
+                    using (GdiDrawCache.Brush(t.AccentPrimary, out bar))
                         e.Graphics.FillRectangle(bar, 0, 4, 3, card.Height - 8);
                 }
 
@@ -3606,9 +3619,11 @@ namespace codeLess.Studio
             int wrapCols = Math.Max(24, (codeAreaRight - GutterWidth - 22) / Math.Max(6, CharWidth));
 
             // 1. Gutter background & separator
-            using (SolidBrush gb = new SolidBrush(th.BgSidebar))
+            SolidBrush gb;
+            using (GdiDrawCache.Brush(th.BgSidebar, out gb))
                 g.FillRectangle(gb, 0, 0, GutterWidth, this.Height);
-            using (Pen borderPen = new Pen(th.BorderSubtle))
+            Pen borderPen;
+            using (GdiDrawCache.Pen(th.BorderSubtle, out borderPen))
                 g.DrawLine(borderPen, GutterWidth - 1, 0, GutterWidth - 1, this.Height);
 
             // QA #17: git change markers are precomputed per edit; drawing them costs nothing, so no extra line cap
@@ -3670,9 +3685,11 @@ namespace codeLess.Studio
                     // Active Line Highlight
                     if (docLine == buf.CursorLine)
                     {
-                        using (SolidBrush hlBrush = new SolidBrush(th.BgLineHighlight))
+                        SolidBrush hlBrush;
+                        using (GdiDrawCache.Brush(th.BgLineHighlight, out hlBrush))
                             g.FillRectangle(hlBrush, GutterWidth, y, Math.Max(0, codeAreaRight - GutterWidth), LineHeight);
-                        using (SolidBrush gutterHl = new SolidBrush(th.BgElevated))
+                        SolidBrush gutterHl;
+                        using (GdiDrawCache.Brush(th.BgElevated, out gutterHl))
                             g.FillRectangle(gutterHl, 0, y, GutterWidth - 1, LineHeight);
                     }
                     if (buf.DebugStoppedLine == docLine) DrawDebugStoppedLineBackground(g, buf, y, codeAreaRight);
@@ -3688,27 +3705,32 @@ namespace codeLess.Studio
                     }
                     else if (hunk != null)
                     {
-                        using (SolidBrush diffAddBrush = new SolidBrush(Color.FromArgb(40, 16, 185, 129)))
+                        SolidBrush diffAddBrush;
+                        using (GdiDrawCache.Brush(Color.FromArgb(40, 16, 185, 129), out diffAddBrush))
                             g.FillRectangle(diffAddBrush, GutterWidth, y, Math.Max(0, codeAreaRight - GutterWidth), LineHeight);
-                        using (SolidBrush diffGutterBar = new SolidBrush(Color.FromArgb(16, 185, 129)))
+                        SolidBrush diffGutterBar;
+                        using (GdiDrawCache.Brush(Color.FromArgb(16, 185, 129), out diffGutterBar))
                             g.FillRectangle(diffGutterBar, GutterWidth - 4, y, 3, LineHeight);
                     }
                     else if (!seg.IsContinuation && showGutterDiff)
                     {
                         if (buf.GutterAddedLines != null && buf.GutterAddedLines.Contains(docLine))
                         {
-                            using (SolidBrush gitAdd = new SolidBrush(Color.FromArgb(180, 16, 185, 129)))
+                            SolidBrush gitAdd;
+                            using (GdiDrawCache.Brush(Color.FromArgb(180, 16, 185, 129), out gitAdd))
                                 g.FillRectangle(gitAdd, GutterWidth - 4, y + 1, 2, LineHeight - 2);
                         }
                         else if (buf.GutterModifiedLines != null && buf.GutterModifiedLines.Contains(docLine))
                         {
-                            using (SolidBrush gitMod = new SolidBrush(Color.FromArgb(180, 59, 130, 246)))
+                            SolidBrush gitMod;
+                            using (GdiDrawCache.Brush(Color.FromArgb(180, 59, 130, 246), out gitMod))
                                 g.FillRectangle(gitMod, GutterWidth - 4, y + 1, 2, LineHeight - 2);
                         }
                         // deleted lines (VS Code red marker on the boundary): after this line / before the first line
                         if (buf.GutterDeletedAfterLine != null && buf.GutterDeletedAfterLine.Count > 0)
                         {
-                            using (SolidBrush delBrush = new SolidBrush(Color.FromArgb(241, 76, 76)))
+                            SolidBrush delBrush;
+                            using (GdiDrawCache.Brush(Color.FromArgb(241, 76, 76), out delBrush))
                             {
                                 if (buf.GutterDeletedAfterLine.Contains(docLine)) g.FillRectangle(delBrush, GutterWidth - 6, y + LineHeight - 3, 6, 3);
                                 if (docLine == 0 && buf.GutterDeletedAfterLine.Contains(-1)) g.FillRectangle(delBrush, GutterWidth - 6, y, 6, 3);
@@ -3742,7 +3764,8 @@ namespace codeLess.Studio
                         int ruler100X = GutterWidth + 8 + (100 - effScrollLeft) * CharWidth;
                         if (ruler100X > GutterWidth && ruler100X < codeAreaRight)
                         {
-                            using (Pen rulerPen = new Pen(Color.FromArgb(26, th.FgMuted)))
+                            Pen rulerPen;
+                            using (GdiDrawCache.Pen(Color.FromArgb(26, th.FgMuted), out rulerPen))
                                 g.DrawLine(rulerPen, ruler100X, y, ruler100X, y + LineHeight);
                         }
                     }
@@ -3767,9 +3790,11 @@ namespace codeLess.Studio
                                     bool isCurrentMatch = (mIdx == owner.ActiveSearchMatchIndex);
                                     Color fillCol = isCurrentMatch ? Color.FromArgb(120, 250, 204, 21) : Color.FromArgb(65, 250, 204, 21);
                                     Color borderCol = isCurrentMatch ? Color.FromArgb(235, 250, 204, 21) : Color.FromArgb(145, 250, 204, 21);
-                                    using (SolidBrush mb = new SolidBrush(fillCol))
+                                    SolidBrush mb;
+                                    using (GdiDrawCache.Brush(fillCol, out mb))
                                         g.FillRectangle(mb, x1, y + 1, x2 - x1, LineHeight - 2);
-                                    using (Pen mp = new Pen(borderCol, 1f))
+                                    Pen mp;
+                                    using (GdiDrawCache.Pen(borderCol, 1f, out mp))
                                         g.DrawRectangle(mp, x1, y + 1, x2 - x1 - 1, LineHeight - 3);
                                 }
                             }
@@ -3789,7 +3814,8 @@ namespace codeLess.Studio
                             int x2 = GutterWidth + 8 + Math.Max(0, vis2 - effScrollLeft) * CharWidth;
                             if (x2 > x1)
                             {
-                                using (SolidBrush selBrush = new SolidBrush(th.BgSelection))
+                                SolidBrush selBrush;
+                                using (GdiDrawCache.Brush(th.BgSelection, out selBrush))
                                     g.FillRectangle(selBrush, x1, y, x2 - x1, LineHeight);
                             }
                         }
@@ -3814,7 +3840,8 @@ namespace codeLess.Studio
                                     int x2 = GutterWidth + 8 + Math.Max(0, vis2 - effScrollLeft) * CharWidth;
                                     if (x2 > x1)
                                     {
-                                        using (SolidBrush selBrush = new SolidBrush(th.BgSelection))
+                                        SolidBrush selBrush;
+                                        using (GdiDrawCache.Brush(th.BgSelection, out selBrush))
                                             g.FillRectangle(selBrush, x1, y, x2 - x1, LineHeight);
                                     }
                                 }
@@ -3831,17 +3858,21 @@ namespace codeLess.Studio
                         if (docLine == brLineA && brColA >= seg.ColStart && brColA < seg.ColEnd)
                         {
                             int bx = GutterWidth + 8 + (SegVcol(fullLineText, seg, brColA) - effScrollLeft) * CharWidth;
-                            using (SolidBrush bb = new SolidBrush(Color.FromArgb(55, th.AccentSecondary)))
+                            SolidBrush bb;
+                            using (GdiDrawCache.Brush(Color.FromArgb(55, th.AccentSecondary), out bb))
                                 g.FillRectangle(bb, bx, y + 1, CharWidth, LineHeight - 2);
-                            using (Pen bp = new Pen(Color.FromArgb(190, th.AccentSecondary), 1f))
+                            Pen bp;
+                            using (GdiDrawCache.Pen(Color.FromArgb(190, th.AccentSecondary), 1f, out bp))
                                 g.DrawRectangle(bp, bx, y + 1, CharWidth - 1, LineHeight - 3);
                         }
                         if (docLine == brLineB && brColB >= seg.ColStart && brColB < seg.ColEnd)
                         {
                             int bx = GutterWidth + 8 + (SegVcol(fullLineText, seg, brColB) - effScrollLeft) * CharWidth;
-                            using (SolidBrush bb = new SolidBrush(Color.FromArgb(55, th.AccentSecondary)))
+                            SolidBrush bb;
+                            using (GdiDrawCache.Brush(Color.FromArgb(55, th.AccentSecondary), out bb))
                                 g.FillRectangle(bb, bx, y + 1, CharWidth, LineHeight - 2);
-                            using (Pen bp = new Pen(Color.FromArgb(190, th.AccentSecondary), 1f))
+                            Pen bp;
+                            using (GdiDrawCache.Pen(Color.FromArgb(190, th.AccentSecondary), 1f, out bp))
                                 g.DrawRectangle(bp, bx, y + 1, CharWidth - 1, LineHeight - 3);
                         }
                     }
@@ -3872,14 +3903,17 @@ namespace codeLess.Studio
                         {
                             bool showRemTag = hunk.RemovedLines.Count > 0 && (!narrowPane || (acceptRect.Left - 84 > lineTextEndPx));
                             int groupLeft = showRemTag ? (acceptRect.Left - 86) : (acceptRect.Left - 4);
-                            using (SolidBrush pillBackdrop = new SolidBrush(th.BgEditor))
+                            SolidBrush pillBackdrop;
+                            using (GdiDrawCache.Brush(th.BgEditor, out pillBackdrop))
                                 g.FillRectangle(pillBackdrop, groupLeft, y + 1, pillRight - groupLeft + 2, LineHeight - 2);
 
                             g.SmoothingMode = SmoothingMode.AntiAlias;
                             // Calm per-hunk actions: primary (accent) Accept, secondary (neutral) Reject.
-                            using (SolidBrush ab = new SolidBrush(UiTokens.ButtonPrimaryBackground(th)))
+                            SolidBrush ab;
+                            using (GdiDrawCache.Brush(UiTokens.ButtonPrimaryBackground(th), out ab))
                                 g.FillRectangle(ab, acceptRect);
-                            using (SolidBrush rb = new SolidBrush(UiTokens.ButtonSecondaryBackground(th)))
+                            SolidBrush rb;
+                            using (GdiDrawCache.Brush(UiTokens.ButtonSecondaryBackground(th), out rb))
                                 g.FillRectangle(rb, rejectRect);
                             g.SmoothingMode = SmoothingMode.Default;
 
@@ -3889,7 +3923,8 @@ namespace codeLess.Studio
                             if (showRemTag)
                             {
                                 Rectangle remTag = new Rectangle(acceptRect.Left - 84, y + 2, 80, LineHeight - 4);
-                                using (SolidBrush rtb = new SolidBrush(StudioTheme.Blend(th.BgEditor, Color.FromArgb(225, 29, 72), 0.25)))
+                                SolidBrush rtb;
+                                using (GdiDrawCache.Brush(StudioTheme.Blend(th.BgEditor, Color.FromArgb(225, 29, 72), 0.25), out rtb))
                                     g.FillRectangle(rtb, remTag);
                                 TextRenderer.DrawText(g, string.Format("-{0} removed", hunk.RemovedLines.Count), gutterFont, remTag, Color.FromArgb(251, 113, 133),
                                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -3900,7 +3935,8 @@ namespace codeLess.Studio
                                 if (!string.IsNullOrEmpty(firstRemoved) && availRemPreviewW >= 90)
                                 {
                                     Rectangle remPreviewRect = new Rectangle(lineTextEndPx + 4, y + 2, Math.Min(availRemPreviewW, 240), LineHeight - 4);
-                                    using (SolidBrush rpb = new SolidBrush(Color.FromArgb(38, 225, 29, 72)))
+                                    SolidBrush rpb;
+                                    using (GdiDrawCache.Brush(Color.FromArgb(38, 225, 29, 72), out rpb))
                                         g.FillRectangle(rpb, remPreviewRect);
                                     TextRenderer.DrawText(g, "- " + firstRemoved, italicFont, remPreviewRect, Color.FromArgb(251, 113, 133),
                                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
@@ -3975,7 +4011,8 @@ namespace codeLess.Studio
                         int ghostX = GutterWidth + 8 + (ghostVisCol - effScrollLeft) * CharWidth + 2;
                         if (ghostX < codeAreaRight - 40)
                         {
-                            using (SolidBrush clearGhostBg = new SolidBrush(th.BgLineHighlight))
+                            SolidBrush clearGhostBg;
+                            using (GdiDrawCache.Brush(th.BgLineHighlight, out clearGhostBg))
                                 g.FillRectangle(clearGhostBg, ghostX - 2, y + 1, Math.Max(10, codeAreaRight - ghostX), LineHeight - 2);
 
                             TextRenderer.DrawText(g, firstGhostLine, italicFont, new Point(ghostX, y + 2), UiTokens.EditorGhostTextForeground(th), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
@@ -4001,7 +4038,8 @@ namespace codeLess.Studio
                         int foldEnd = Math.Max(docLine, FoldEndWF(buf, docLine)); // cached model, no block scan per repaint (QA #16)
                         int hiddenCount = Math.Max(1, foldEnd - docLine);
                         int pillX = GutterWidth + 8 + (sliceVisLen - effScrollLeft + 1) * CharWidth;
-                        using (SolidBrush fb = new SolidBrush(th.BgElevated))
+                        SolidBrush fb;
+                        using (GdiDrawCache.Brush(th.BgElevated, out fb))
                             g.FillRectangle(fb, pillX, y + 2, 118, LineHeight - 4);
                         TextRenderer.DrawText(g, string.Format("... {0} lines folded", hiddenCount), gutterFont, new Point(pillX + 6, y + 3), th.AccentPrimary, TextFormatFlags.NoPadding);
                         docLine = foldEnd;
@@ -4030,11 +4068,14 @@ namespace codeLess.Studio
                             if (gLines[gi].Length > maxLen) maxLen = gLines[gi].Length;
                         int boxW = Math.Min(codeAreaRight - GutterWidth - 16, Math.Max(180, maxLen * CharWidth + 24));
                         Rectangle ghostBox = new Rectangle(GutterWidth + 6, boxY, boxW, boxH);
-                        using (SolidBrush gbg = new SolidBrush(th.BgElevated))
+                        SolidBrush gbg;
+                        using (GdiDrawCache.Brush(th.BgElevated, out gbg))
                             g.FillRectangle(gbg, ghostBox);
-                        using (Pen gp = new Pen(Color.FromArgb(110, th.AccentPrimary), 1f))
+                        Pen gp;
+                        using (GdiDrawCache.Pen(Color.FromArgb(110, th.AccentPrimary), 1f, out gp))
                             g.DrawRectangle(gp, ghostBox.X, ghostBox.Y, ghostBox.Width - 1, ghostBox.Height - 1);
-                        using (SolidBrush gbar = new SolidBrush(th.AccentPrimary))
+                        SolidBrush gbar;
+                        using (GdiDrawCache.Brush(th.AccentPrimary, out gbar))
                             g.FillRectangle(gbar, ghostBox.X, ghostBox.Y, 3, ghostBox.Height);
                         for (int gi = 1; gi <= previewCount; gi++)
                         {
@@ -4053,9 +4094,11 @@ namespace codeLess.Studio
             if (EffectiveShowMinimap)
             {
                 int mmX = MinimapLeftWF;
-                using (SolidBrush mmBg = new SolidBrush(th.BgSidebar))
+                SolidBrush mmBg;
+                using (GdiDrawCache.Brush(th.BgSidebar, out mmBg))
                     g.FillRectangle(mmBg, mmX, 0, MinimapWidth, this.Height);
-                using (Pen mmBorder = new Pen(th.BorderSubtle))
+                Pen mmBorder;
+                using (GdiDrawCache.Pen(th.BorderSubtle, out mmBorder))
                     g.DrawLine(mmBorder, mmX, 0, mmX, this.Height);
 
                 int maxMmLines = Math.Min(totalLines, this.Height / 3);
@@ -4080,7 +4123,8 @@ namespace codeLess.Studio
                     else if (tr.StartsWith("public ") || tr.StartsWith("class ") || tr.StartsWith("def ") || tr.StartsWith("export ") || tr.StartsWith("fn ")) barColor = th.TokenKeyword;
                     else if (tr.Contains("(")) barColor = th.TokenFunction;
 
-                    using (SolidBrush bb = new SolidBrush(Color.FromArgb(150, barColor)))
+                    SolidBrush bb;
+                    using (GdiDrawCache.Brush(Color.FromArgb(150, barColor), out bb))
                         g.FillRectangle(bb, barX, r * 3 + 4, barW, 2);
                 }
 
@@ -4088,9 +4132,11 @@ namespace codeLess.Studio
                 {
                     int lensY = (int)((double)buf.ScrollTopLine / Math.Max(1, totalLines) * Math.Min(this.Height - 24, maxMmLines * 3));
                     int lensH = Math.Max(20, (int)((double)visLines / Math.Max(1, totalLines) * Math.Min(this.Height, maxMmLines * 3)));
-                    using (SolidBrush lensBrush = new SolidBrush(Color.FromArgb(45, th.AccentPrimary)))
+                    SolidBrush lensBrush;
+                    using (GdiDrawCache.Brush(Color.FromArgb(45, th.AccentPrimary), out lensBrush))
                         g.FillRectangle(lensBrush, mmX + 1, lensY, MinimapWidth - 2, Math.Min(this.Height - lensY, lensH));
-                    using (Pen lensPen = new Pen(Color.FromArgb(120, th.AccentPrimary)))
+                    Pen lensPen;
+                    using (GdiDrawCache.Pen(Color.FromArgb(120, th.AccentPrimary), out lensPen))
                         g.DrawRectangle(lensPen, mmX + 1, lensY, MinimapWidth - 3, Math.Min(this.Height - lensY - 1, lensH));
                 }
             }
@@ -4114,11 +4160,14 @@ namespace codeLess.Studio
                 if (tipY < 6) tipY = lastHoverMousePt.Y + 20;
 
                 Rectangle tipRect = new Rectangle(tipX, tipY, tipW, tipH);
-                using (SolidBrush tbg = new SolidBrush(th.BgElevated))
+                SolidBrush tbg;
+                using (GdiDrawCache.Brush(th.BgElevated, out tbg))
                     g.FillRectangle(tbg, tipRect);
-                using (SolidBrush stripe = new SolidBrush(sevCol))
+                SolidBrush stripe;
+                using (GdiDrawCache.Brush(sevCol, out stripe))
                     g.FillRectangle(stripe, tipRect.X, tipRect.Y, 3, tipRect.Height);
-                using (Pen tp = new Pen(sevCol, 1f))
+                Pen tp;
+                using (GdiDrawCache.Pen(sevCol, 1f, out tp))
                     g.DrawRectangle(tp, tipRect.X, tipRect.Y, tipRect.Width - 1, tipRect.Height - 1);
 
                 TextRenderer.DrawText(g, tipHeader, boldFont, new Point(tipRect.X + 10, tipRect.Y + 6), sevCol, TextFormatFlags.NoPadding);
@@ -4130,7 +4179,8 @@ namespace codeLess.Studio
         private void DrawWavySquiggle(Graphics g, int x, int y, int width, Color color)
         {
             if (width < 4) return;
-            using (Pen p = new Pen(color, 1.4f))
+            Pen p;
+            using (GdiDrawCache.Pen(color, 1.4f, out p))
             {
                 List<Point> pts = new List<Point>();
                 for (int dx = 0; dx <= width; dx += 3)
@@ -4830,7 +4880,8 @@ namespace codeLess.Studio
             if (linkHover == null || buf == null || linkHoverLine < 0 || linkHoverLine >= buf.Lines.Count) return;
             string text = buf.Lines[linkHoverLine] ?? "";
             int effScrollLeft = buf.WordWrap ? 0 : buf.ScrollLeftCol;
-            using (Pen pen = new Pen(th.AccentPrimary, 1f))
+            Pen pen;
+            using (GdiDrawCache.Pen(th.AccentPrimary, 1f, out pen))
             {
                 for (int r = 0; r < lastPaintedRows.Count; r++)
                 {

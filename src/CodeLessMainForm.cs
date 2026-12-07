@@ -4786,14 +4786,15 @@ if __name__ == '__main__':
                     GlobPathFilter include = GlobPathFilter.Parse(opts.IncludePattern, root);
                     GlobPathFilter exclude = GlobPathFilter.Parse(opts.ExcludePattern, root);
                     List<string> walkRoots = include.GetLiteralRootDirectories() ?? roots;
-                    List<string> files = WorkspaceSearchEngine.EnumerateSearchFiles(walkRoots, root, excluded, include, exclude, 200000, cts.Token);
+                    List<string> extras = new List<string>();
                     foreach (string lf in looseFiles)
                     {
                         string rel = Path.GetFileName(lf);
-                        if ((include.IsEmpty || include.IsMatch(lf, rel)) && !exclude.IsMatch(lf, rel) && !files.Contains(lf, StringComparer.OrdinalIgnoreCase))
-                            files.Add(lf);
+                        if ((include.IsEmpty || include.IsMatch(lf, rel)) && !exclude.IsMatch(lf, rel))
+                            extras.Add(lf);
                     }
-                    res = WorkspaceSearchEngine.Search(root, files, q, opts, cts.Token, list =>
+                    // Walk and search overlap: results stream (in path order) while later folders are still being listed.
+                    res = WorkspaceSearchEngine.SearchWorkspace(walkRoots, root, excluded, include, exclude, 200000, extras, q, opts, cts.Token, list =>
                     {
                         lock (pending) pending.Add(list);
                         if (sw.ElapsedMilliseconds > 80) { flush(); sw.Restart(); }

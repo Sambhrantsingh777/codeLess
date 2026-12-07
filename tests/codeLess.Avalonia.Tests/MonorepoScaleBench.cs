@@ -149,6 +149,38 @@ namespace codeLess.Avalonia.Tests
             WorkspaceSearchEngine.RespectGitIgnore = true;
             WorkspaceSearchEngine.SearchParallelism = defaultPar;
 
+            // ---- 3b. What the UI runs (walk + search overlapped, results streamed) vs ripgrep (what VS Code uses), same tree
+            {
+                var t = new List<double>(); var tFirst = new List<double>(); WorkspaceSearchResult res = null;
+                for (int i = 0; i < runs; i++)
+                {
+                    var sw = Stopwatch.StartNew(); double first = -1;
+                    res = WorkspaceSearchEngine.SearchWorkspace(new[] { repo }, repo, OldExcluded.Where(x => x != "packages"), null, null, 200000, null, needle,
+                        new WorkspaceSearchOptions(), CancellationToken.None, l => { if (first < 0) first = sw.Elapsed.TotalMilliseconds; });
+                    t.Add(sw.Elapsed.TotalMilliseconds); tFirst.Add(first);
+                }
+                Log($"find_in_files[ui: overlapped walk+search]: median_ms={Median(t):F0} first_result_median_ms={Median(tFirst):F0} files_searched={res.FilesSearched} hits={res.Matches.Count}");
+                string rg = FindOnPath("rg");
+                if (rg != null)
+                {
+                    var tr = new List<double>(); int rgHits = 0;
+                    for (int i = 0; i < runs; i++)
+                    {
+                        var psi = new ProcessStartInfo(rg, "--no-require-git --no-messages -n -- " + needle + " .") { WorkingDirectory = repo, RedirectStandardOutput = true, UseShellExecute = false };
+                        var sw = Stopwatch.StartNew();
+                        using (var p = Process.Start(psi))
+                        {
+                            string outText = p.StandardOutput.ReadToEnd();
+                            p.WaitForExit();
+                            rgHits = outText.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                        }
+                        tr.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    Log($"find_in_files[ripgrep {rg}]: median_ms={Median(tr):F0} hits={rgHits} (process start included; honours the same .gitignore)");
+                }
+                else Log("find_in_files[ripgrep]: not installed (brew install ripgrep) - skipped");
+            }
+
             // ---- 4. BM25 / symbol index on the 1,500-file candidate list (old list vs new list)
             foreach (var (label, list) in new[] { ("old", oldFiles), ("new", newFiles) })
             {
@@ -199,6 +231,15 @@ namespace codeLess.Avalonia.Tests
                 Log($"watcher_burst: files=10000(created+deleted) gen_ms={genMs:F0} events_received={events} classified_excluded={excludedEvents} classify_total_ms={classifyMs:F0} " +
                     $"new_cost=0 re-walks (events dropped as excluded) old_cost=full re-walk per flush (~{Median(tw):F0} ms each, old walker; GUI run on 240k files saw 2 tree refreshes + 2 re-walks)");
             }
+        }
+
+        private static string FindOnPath(string exe)
+        {
+            foreach (string d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Concat(new[] { "/opt/homebrew/bin", "/usr/local/bin" }))
+            {
+                try { string p = Path.Combine(d, exe); if (File.Exists(p)) return p; } catch { }
+            }
+            return null;
         }
     }
 }

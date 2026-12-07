@@ -32,7 +32,7 @@ namespace codeLess.AvaloniaApp
         {
             if (!ReferenceEquals(b, activeTab)) return;
             RefreshOutlineAndProblems(b);
-            PrimaryEditor?.RefreshBreadcrumbs();
+            PrimaryEditor?.RefreshBreadcrumbs(onlyIfChanged: true); // rebuilding the bar's controls after every analysis was per-edit garbage
             PrimaryEditor?.Canvas?.InvalidateVisual();
             if (SplitEditor != null && ReferenceEquals(SplitEditor.CurrentBuffer, b)) SplitEditor.Canvas.InvalidateVisual();
         }

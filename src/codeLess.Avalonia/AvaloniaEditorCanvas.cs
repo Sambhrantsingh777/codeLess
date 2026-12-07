@@ -630,7 +630,7 @@ namespace codeLess.AvaloniaApp
             CurrentBuffer.ClearSelection();
             Canvas.ResetExtraCursors();
             Canvas.EnsureCursorVisible();
-            RefreshBreadcrumbs();
+            RefreshBreadcrumbs(onlyIfChanged: true);
             CaretMoved?.Invoke(CurrentBuffer);
             Canvas.InvalidateVisual();
         }
@@ -5327,7 +5327,7 @@ namespace codeLess.AvaloniaApp
             Color selBg = AvaloniaColorHelper.ToAvColor(Theme.SelectionBg, 130);
             Color lineHighlight = AvaloniaColorHelper.ToAvColor(Theme.LineHighlightBg);
 
-            var bgBrush = new SolidColorBrush(bg);
+            var bgBrush = DrawBrush(bg);
             context.FillRectangle(bgBrush, new Rect(0, 0, w, h));
 
             var buf = Buffer;
@@ -5347,20 +5347,20 @@ namespace codeLess.AvaloniaApp
             double codeAreaRight = CodeAreaRight;
 
             // Gutter background & divider
-            var gutterBrush = new SolidColorBrush(gutterBg);
-            var borderBrush = new SolidColorBrush(borderCol);
-            var textPriBrush = new SolidColorBrush(textPrimary);
-            var textSecBrush = new SolidColorBrush(textSecondary);
-            var accentBrush = new SolidColorBrush(accent);
-            var lineHlBrush = new SolidColorBrush(lineHighlight);
-            var selBgBrush = new SolidColorBrush(selBg);
-            var findMatchBrush = new SolidColorBrush(Color.FromArgb(110, 234, 179, 8));
-            var gitAddBrush = new SolidColorBrush(Color.FromRgb(46, 160, 67));
-            var gitModBrush = new SolidColorBrush(Color.FromRgb(0, 122, 204));
-            var gitDelBrush = new SolidColorBrush(Color.FromRgb(241, 76, 76));
+            var gutterBrush = DrawBrush(gutterBg);
+            var borderBrush = DrawBrush(borderCol);
+            var textPriBrush = DrawBrush(textPrimary);
+            var textSecBrush = DrawBrush(textSecondary);
+            var accentBrush = DrawBrush(accent);
+            var lineHlBrush = DrawBrush(lineHighlight);
+            var selBgBrush = DrawBrush(selBg);
+            var findMatchBrush = DrawBrush(Color.FromArgb(110, 234, 179, 8));
+            var gitAddBrush = DrawBrush(Color.FromRgb(46, 160, 67));
+            var gitModBrush = DrawBrush(Color.FromRgb(0, 122, 204));
+            var gitDelBrush = DrawBrush(Color.FromRgb(241, 76, 76));
 
             context.FillRectangle(gutterBrush, new Rect(0, 0, GutterWidth, h));
-            context.DrawLine(new Pen(borderBrush, 1), new Point(GutterWidth, 0), new Point(GutterWidth, h));
+            context.DrawLine(DrawPen(borderBrush, 1), new Point(GutterWidth, 0), new Point(GutterWidth, h));
 
             var fontRegular = CachedFontRegular;
             var fontBold = CachedFontBold;
@@ -5436,7 +5436,7 @@ namespace codeLess.AvaloniaApp
                 if (isProposedDiffLine || isHunkStart)
                 {
                     if (isProposedDiffLine)
-                        context.FillRectangle(new SolidColorBrush(Color.FromArgb(42, 34, 197, 94)), new Rect(GutterWidth + 1, y, codeAreaRight - GutterWidth - 1, LineHeight));
+                        context.FillRectangle(DrawBrush(Color.FromArgb(42, 34, 197, 94)), new Rect(GutterWidth + 1, y, codeAreaRight - GutterWidth - 1, LineHeight));
                     // Pills only on the first visual row of a word-wrapped hunk-start line.
                     if (isHunkStart && vr.IsFirstRow)
                     {
@@ -5545,7 +5545,7 @@ namespace codeLess.AvaloniaApp
                         accentBrush);
                     double pillX = curX + 6; // right after the text, like VS Code's folded-region marker (never over the code)
                     var pillRect = new Rect(pillX, y + 2, pillFt.Width + 6, LineHeight - 4);
-                    context.DrawRectangle(new SolidColorBrush(Color.FromArgb(40, accent.R, accent.G, accent.B)), new Pen(accentBrush, 1), pillRect, 3, 3);
+                    context.DrawRectangle(DrawBrush(Color.FromArgb(40, accent.R, accent.G, accent.B)), DrawPen(accentBrush, 1), pillRect, 3, 3);
                     context.DrawText(pillFt, new Point(pillRect.X + 3, y + (LineHeight - pillFt.Height) / 2.0));
                 }
 
@@ -5567,8 +5567,8 @@ namespace codeLess.AvaloniaApp
                         {
                             bool hot = ReferenceEquals(ann, hoveredAnnotation) || (hoveredAnnotation != null && hoveredAnnotation.Tag != null && ReferenceEquals(hoveredAnnotation.Tag, ann.Tag));
                             IBrush annBrush = ann.IsAction
-                                ? new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.AccentPrimary, (byte)(hot ? 255 : 200)))
-                                : new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, (byte)(hot ? 200 : (Theme.IsLight ? 165 : 125))));
+                                ? DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.AccentPrimary, (byte)(hot ? 255 : 200)))
+                                : DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, (byte)(hot ? 200 : (Theme.IsLight ? 165 : 125))));
                             var aft = new FormattedText(ann.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, ann.IsAction ? CachedUiFontBold : fontItalic, FontSizePx - (ann.IsAction ? 1.5 : 0.5), annBrush);
                             aft.MaxTextWidth = Math.Max(20, codeAreaRight - ax - 8);
                             aft.MaxLineCount = 1;
@@ -5600,7 +5600,7 @@ namespace codeLess.AvaloniaApp
                     {
                         var pft = new FormattedText(imePreedit, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, fontRegular, FontSizePx, accentBrush);
                         pft.SetTextDecorations(TextDecorations.Underline);
-                        context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.EditorBg)), new Rect(icx, y + 1, pft.WidthIncludingTrailingWhitespace + 3, LineHeight - 2));
+                        context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.EditorBg)), new Rect(icx, y + 1, pft.WidthIncludingTrailingWhitespace + 3, LineHeight - 2));
                         context.DrawText(pft, new Point(icx, y + (LineHeight - pft.Height) / 2.0));
                         context.FillRectangle(accentBrush, new Rect(icx + pft.WidthIncludingTrailingWhitespace + 1, y + 2, 2.0, LineHeight - 4));
                     }
@@ -5610,7 +5610,7 @@ namespace codeLess.AvaloniaApp
                 if (docLine == matchBLine && matchBCol >= vr.Start && (matchBCol < vr.End || (vr.IsLastRow && matchBCol <= vr.End)))
                 {
                     double bx = RowColX(buf, vr, matchBCol, codeBaseX);
-                    context.DrawRectangle(null, new Pen(accentBrush, 1.3), new Rect(bx, y + 2, CharWidth + 1, LineHeight - 4));
+                    context.DrawRectangle(null, DrawPen(accentBrush, 1.3), new Rect(bx, y + 2, CharWidth + 1, LineHeight - 4));
                 }
 
                 // Cmd/Ctrl+hover link underline (VS Code "editor link")
@@ -5621,7 +5621,7 @@ namespace codeLess.AvaloniaApp
                     double lx1 = RowColX(buf, vr, le, codeBaseX);
                     double ly = Math.Round(y + (LineHeight + FontSizePx) / 2.0 + 1.5) + 0.5;
                     if (lx1 > lx0)
-                        context.DrawLine(new Pen(accentBrush, 1.0), new Point(lx0, ly), new Point(lx1, ly));
+                        context.DrawLine(DrawPen(accentBrush, 1.0), new Point(lx0, ly), new Point(lx1, ly));
                 }
 
                 // Diagnostics squiggles on this row
@@ -5674,13 +5674,13 @@ namespace codeLess.AvaloniaApp
                         FlowDirection.LeftToRight,
                         uiFontBold,
                         11.5,
-                        new SolidColorBrush(textPrimary));
+                        DrawBrush(textPrimary));
                     double tx = Math.Min(w - dft.Width - 30, Math.Max(GutterWidth + 12, lastHoverPt.X));
                     double ty = Math.Max(4, lastHoverPt.Y - 30);
                     var tipRect = new Rect(tx, ty, dft.Width + 16, dft.Height + 10);
                     context.DrawRectangle(
                         AvaloniaColorHelper.ToBrush(Theme.FloatingBg),
-                        new Pen(AvaloniaColorHelper.ToBrush(Theme.DiagnosticWarning), 1),
+                        DrawPen(AvaloniaColorHelper.ToBrush(Theme.DiagnosticWarning), 1),
                         tipRect, 4, 4);
                     context.DrawText(dft, new Point(tipRect.X + 8, tipRect.Y + 5));
                 }
@@ -5708,15 +5708,15 @@ namespace codeLess.AvaloniaApp
             // the removed lines themselves are shown as the read-only red zone above (QA #30), like VS Code
             // VS Code-style overlay widget: an opaque bordered backdrop so code under the actions never bleeds through.
             var backdrop = new Rect(acceptRect.X - 4, y + 0.5, rejectRect.Right - acceptRect.X + 8, LineHeight - 1);
-            context.DrawRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetShadow(Theme))), null, backdrop.Translate(new Vector(0, 1)), UiTokens.ControlRadius + 1, UiTokens.ControlRadius + 1);
-            context.DrawRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetBackground(Theme))),
-                new Pen(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetBorder(Theme))), 1), backdrop, UiTokens.ControlRadius + 1, UiTokens.ControlRadius + 1);
+            context.DrawRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetShadow(Theme))), null, backdrop.Translate(new Vector(0, 1)), UiTokens.ControlRadius + 1, UiTokens.ControlRadius + 1);
+            context.DrawRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetBackground(Theme))),
+                DrawPen(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.WidgetBorder(Theme))), 1), backdrop, UiTokens.ControlRadius + 1, UiTokens.ControlRadius + 1);
             // Calm per-hunk actions: primary (accent) Accept, secondary (neutral) Reject.
-            context.DrawRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.ButtonPrimaryBackground(Theme))), null, acceptRect, UiTokens.ControlRadius, UiTokens.ControlRadius);
-            context.DrawRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.ButtonSecondaryBackground(Theme))), null, rejectRect, UiTokens.ControlRadius, UiTokens.ControlRadius);
+            context.DrawRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.ButtonPrimaryBackground(Theme))), null, acceptRect, UiTokens.ControlRadius, UiTokens.ControlRadius);
+            context.DrawRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.ButtonSecondaryBackground(Theme))), null, rejectRect, UiTokens.ControlRadius, UiTokens.ControlRadius);
 
-            var accFt = new FormattedText("Accept", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedUiFontRegular, 10.5, new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OnAccent(Theme))));
-            var rejFt = new FormattedText("Reject", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedUiFontRegular, 10.5, new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.FgPrimary)));
+            var accFt = new FormattedText("Accept", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedUiFontRegular, 10.5, DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OnAccent(Theme))));
+            var rejFt = new FormattedText("Reject", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedUiFontRegular, 10.5, DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.FgPrimary)));
             context.DrawText(accFt, new Point(acceptRect.X + (acceptRect.Width - accFt.Width) / 2, acceptRect.Y + (acceptRect.Height - accFt.Height) / 2));
             context.DrawText(rejFt, new Point(rejectRect.X + (rejectRect.Width - rejFt.Width) / 2, rejectRect.Y + (rejectRect.Height - rejFt.Height) / 2));
 
@@ -5734,7 +5734,7 @@ namespace codeLess.AvaloniaApp
             bool selOnly = string.Equals(mode, "selection", StringComparison.OrdinalIgnoreCase);
             if (selOnly && !buf.HasSelection() && ExtraCursors.All(c => !c.HasSelection)) return;
 
-            var wsBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, 110));
+            var wsBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, 110));
             for (int c = sliceStart; c < sliceEnd && c < lineText.Length; c++)
             {
                 char ch = lineText[c];
@@ -5804,9 +5804,9 @@ namespace codeLess.AvaloniaApp
             if (width > 0) context.FillRectangle(selBrush, new Rect(x0, y, width, LineHeight));
         }
 
-        private static void DrawSquiggleUnderline(DrawingContext context, double x, double y, double width, Color color)
+        private void DrawSquiggleUnderline(DrawingContext context, double x, double y, double width, Color color)
         {
-            var pen = new Pen(new SolidColorBrush(color), 1.3);
+            var pen = DrawPen(DrawBrush(color), 1.3);
             double step = 3.5;
             bool up = true;
             for (double cur = x; cur < x + width; cur += step)
@@ -5825,18 +5825,18 @@ namespace codeLess.AvaloniaApp
             Color borderCol = AvaloniaColorHelper.ToAvColor(Theme.BorderSubtle);
             Color accent = AvaloniaColorHelper.ToAvColor(Theme.AccentPrimary);
 
-            context.FillRectangle(new SolidColorBrush(mmBg), new Rect(mmX, 0, mmW, h));
-            context.DrawLine(new Pen(new SolidColorBrush(borderCol), 1), new Point(mmX, 0), new Point(mmX, h));
+            context.FillRectangle(DrawBrush(mmBg), new Rect(mmX, 0, mmW, h));
+            context.DrawLine(DrawPen(DrawBrush(borderCol), 1), new Point(mmX, 0), new Point(mmX, h));
 
             int totalLines = Math.Max(1, buf.Lines.Count);
             int maxMmLines = Math.Min(totalLines, Math.Max(1, (int)(h / 3.0)));
             double step = totalLines > maxMmLines ? (double)totalLines / maxMmLines : 1.0;
 
             byte barAlpha = (byte)(isLight ? 90 : 135);
-            var kwBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxKeyword, barAlpha));
-            var fnBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxFunction, barAlpha));
-            var cmBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxComment, barAlpha));
-            var txBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, barAlpha));
+            var kwBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxKeyword, barAlpha));
+            var fnBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxFunction, barAlpha));
+            var cmBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.SyntaxComment, barAlpha));
+            var txBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary, barAlpha));
 
             for (int r = 0; r < maxMmLines; r++)
             {
@@ -5882,11 +5882,11 @@ namespace codeLess.AvaloniaApp
             double vpH = Math.Max(20, ((double)visRows / totalLines) * trackH);
             var vpRect = new Rect(mmX + 1, Math.Min(h - vpH, vpTop), mmW - 2, Math.Min(h - vpTop, vpH));
             context.FillRectangle(
-                new SolidColorBrush(Color.FromArgb((byte)(isLight ? 36 : 45), accent.R, accent.G, accent.B)),
+                DrawBrush(Color.FromArgb((byte)(isLight ? 36 : 45), accent.R, accent.G, accent.B)),
                 vpRect);
             context.DrawRectangle(
                 null,
-                new Pen(new SolidColorBrush(Color.FromArgb(110, accent.R, accent.G, accent.B)), 1),
+                DrawPen(DrawBrush(Color.FromArgb(110, accent.R, accent.G, accent.B)), 1),
                 vpRect);
         }
         /// <summary>Forgets all shaped text (font family / size changes elsewhere, buffer switch).</summary>

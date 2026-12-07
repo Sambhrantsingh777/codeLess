@@ -55,15 +55,15 @@ namespace codeLess.AvaloniaApp
 
             int rowEnd = vr.IsLastRow ? lineText.Length : Math.Min(lineText.Length, vr.End);
             string suffix = col < rowEnd ? lineText.Substring(col, rowEnd - col) : "";
-            var suffixBrush = new SolidColorBrush(textPrimary);
+            var suffixBrush = DrawBrush(textPrimary);
 
             string first = ExpandGhostTabs(lines[0], tab, caretVcol);
             if (suffix.Length > 0 && gx < codeAreaRight)
             {
                 // the rest of the line moves behind the suggestion: hide it where it is drawn now
                 var cover = new Rect(gx, y, Math.Max(0, codeAreaRight - gx), LineHeight);
-                context.FillRectangle(new SolidColorBrush(bg), cover);
-                context.FillRectangle(new SolidColorBrush(lineHighlight), cover);
+                context.FillRectangle(DrawBrush(bg), cover);
+                context.FillRectangle(DrawBrush(lineHighlight), cover);
             }
             var gft = new FormattedText(first, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, fontItalic, FontSizePx, ghostBrush);
             double ty = y + (LineHeight - gft.Height) / 2.0;
@@ -89,8 +89,8 @@ namespace codeLess.AvaloniaApp
             {
                 using (context.PushClip(new Rect(0, 0, Math.Max(0, rightEdge), Math.Max(0, height))))
                 {
-                    var bgBrush = new SolidColorBrush(bg);
-                    var gutBrush = new SolidColorBrush(gutterBg);
+                    var bgBrush = DrawBrush(bg);
+                    var gutBrush = DrawBrush(gutterBg);
                     for (int i = 1; i < lines.Length; i++)
                     {
                         double ly = top + i * LineHeight;

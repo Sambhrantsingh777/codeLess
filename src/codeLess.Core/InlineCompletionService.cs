@@ -10,10 +10,75 @@ namespace codeLess.Studio
     /// <summary>What the model sees for one inline completion (snapshot taken on the UI thread).</summary>
     public sealed class InlineCompletionContext
     {
+        // BuildContext runs on the UI thread on every keystroke, and most of those requests are cancelled by the next key.
+        // It therefore only snapshots line references (strings are immutable, so the snapshot is safe to read later from
+        // any thread); the 16 KB prefix/suffix strings are joined on first use, after the debounce, off the UI thread.
+        private string prefix, suffix;
+        internal string[] PrefixLines;   // whole lines above the caret, top-down (each followed by '\n')
+        internal string PrefixHead = ""; // current line up to the caret (tail-trimmed)
+        internal int PrefixLength;
+        internal string SuffixTail = ""; // current line after the caret (head-trimmed)
+        internal string[] SuffixLines;   // whole lines below the caret (each preceded by '\n')
+
         /// <summary>Text before the caret (window cut on a line boundary).</summary>
-        public string Prefix = "";
+        public string Prefix
+        {
+            get
+            {
+                string v = prefix;
+                if (v != null) return v;
+                if (PrefixLines == null) return PrefixHead ?? "";
+                StringBuilder sb = new StringBuilder(PrefixLength + 1);
+                foreach (string l in PrefixLines) sb.Append(l).Append('\n');
+                sb.Append(PrefixHead);
+                v = sb.ToString();
+                prefix = v;
+                return v;
+            }
+            set { prefix = value ?? ""; PrefixLines = null; PrefixHead = prefix; PrefixLength = prefix.Length; }
+        }
+
         /// <summary>Text after the caret (window cut on a line boundary).</summary>
-        public string Suffix = "";
+        public string Suffix
+        {
+            get
+            {
+                string v = suffix;
+                if (v != null) return v;
+                if (SuffixLines == null) return SuffixTail ?? "";
+                int n = SuffixTail.Length;
+                foreach (string l in SuffixLines) n += l.Length + 1;
+                StringBuilder sb = new StringBuilder(n);
+                sb.Append(SuffixTail);
+                foreach (string l in SuffixLines) sb.Append('\n').Append(l);
+                v = sb.ToString();
+                suffix = v;
+                return v;
+            }
+            set { suffix = value ?? ""; SuffixLines = null; SuffixTail = suffix; }
+        }
+
+        /// <summary>The last <paramref name="n"/> chars of <see cref="Prefix"/> without joining the whole window.</summary>
+        internal string PrefixTailChars(int n)
+        {
+            if (prefix != null || PrefixLines == null) { string p = Prefix; return p.Length > n ? p.Substring(p.Length - n) : p; }
+            if (PrefixHead.Length >= n) return PrefixHead.Substring(PrefixHead.Length - n);
+            StringBuilder sb = new StringBuilder(n + 1);
+            sb.Append(PrefixHead);
+            for (int i = PrefixLines.Length - 1; i >= 0 && sb.Length < n; i--) sb.Insert(0, '\n').Insert(0, PrefixLines[i]);
+            return sb.Length > n ? sb.ToString(sb.Length - n, n) : sb.ToString();
+        }
+
+        /// <summary>The first <paramref name="n"/> chars of <see cref="Suffix"/> without joining the whole window.</summary>
+        internal string SuffixHeadChars(int n)
+        {
+            if (suffix != null || SuffixLines == null) { string s = Suffix; return s.Length > n ? s.Substring(0, n) : s; }
+            if (SuffixTail.Length >= n) return SuffixTail.Substring(0, n);
+            StringBuilder sb = new StringBuilder(n + 1);
+            sb.Append(SuffixTail);
+            for (int i = 0; i < SuffixLines.Length && sb.Length < n; i++) sb.Append('\n').Append(SuffixLines[i]);
+            return sb.Length > n ? sb.ToString(0, n) : sb.ToString();
+        }
         public string Language = "";
         /// <summary>Workspace-relative path with '/' separators.</summary>
         public string RelativePath = "";
@@ -458,35 +523,38 @@ namespace codeLess.Studio
             ctx.LinePrefix = cur.Substring(0, col);
             ctx.LineSuffix = cur.Substring(col);
 
-            // Prefix: whole lines going up while they fit.
+            // Prefix: whole lines going up while they fit (references only; joined lazily, see InlineCompletionContext).
             string head = RymiqText.SafeTail(ctx.LinePrefix, maxPrefix); // never split a surrogate pair
-            List<string> before = new List<string>();
             int used = head.Length;
+            int top = line;
             for (int l = line - 1; l >= 0; l--)
             {
-                string t = buf.Lines[l] ?? "";
-                if (used + t.Length + 1 > maxPrefix) break;
-                before.Add(t);
-                used += t.Length + 1;
+                int len = (buf.Lines[l] ?? "").Length;
+                if (used + len + 1 > maxPrefix) break;
+                used += len + 1;
+                top = l;
             }
-            StringBuilder p = new StringBuilder(used + 16);
-            for (int i = before.Count - 1; i >= 0; i--) p.Append(before[i]).Append('\n');
-            p.Append(head);
-            ctx.Prefix = p.ToString();
+            string[] above = new string[line - top];
+            for (int l = top; l < line; l++) above[l - top] = buf.Lines[l] ?? "";
+            ctx.PrefixLines = above;
+            ctx.PrefixHead = head;
+            ctx.PrefixLength = used;
 
             // Suffix: rest of the line, then whole lines going down while they fit.
             string tail = RymiqText.SafeHead(ctx.LineSuffix, maxSuffix);
-            StringBuilder s = new StringBuilder(Math.Min(maxSuffix, 65536) + 16);
-            s.Append(tail);
             int usedS = tail.Length;
+            int bottom = line;
             for (int l = line + 1; l < buf.Lines.Count; l++)
             {
-                string t = buf.Lines[l] ?? "";
-                if (usedS + t.Length + 1 > maxSuffix) break;
-                s.Append('\n').Append(t);
-                usedS += t.Length + 1;
+                int len = (buf.Lines[l] ?? "").Length;
+                if (usedS + len + 1 > maxSuffix) break;
+                usedS += len + 1;
+                bottom = l;
             }
-            ctx.Suffix = s.ToString();
+            string[] below = new string[bottom - line];
+            for (int l = line + 1; l <= bottom; l++) below[l - line - 1] = buf.Lines[l] ?? "";
+            ctx.SuffixLines = below;
+            ctx.SuffixTail = tail;
 
             string lang = buf.Language;
             if (string.IsNullOrEmpty(lang))
@@ -548,10 +616,10 @@ namespace codeLess.Studio
 
         private static string CacheKey(InlineCompletionContext ctx, ByokVendor vendor)
         {
-            string prefixTail = ctx.Prefix.Length > 1500 ? ctx.Prefix.Substring(ctx.Prefix.Length - 1500) : ctx.Prefix;
-            string suffixHead = ctx.Suffix.Length > 500 ? ctx.Suffix.Substring(0, 500) : ctx.Suffix;
+            string prefixTail = ctx.PrefixTailChars(1500);
+            string suffixHead = ctx.SuffixHeadChars(500);
             string v = vendor == null ? "" : (vendor.Id ?? "") + ":" + (vendor.SelectedModel ?? "");
-            return v + "|" + ctx.FilePath + "|" + ctx.RelativePath + "|" + Fnv64(prefixTail).ToString("x16") + "|" + Fnv64(suffixHead).ToString("x16") + "|" + ctx.Prefix.Length;
+            return v + "|" + ctx.FilePath + "|" + ctx.RelativePath + "|" + Fnv64(prefixTail).ToString("x16") + "|" + Fnv64(suffixHead).ToString("x16") + "|" + ctx.PrefixLength;
         }
 
         private static ulong Fnv64(string s)

@@ -80,7 +80,7 @@ namespace codeLess.AvaloniaApp
                     break;
                 case DebugBreakpointGlyph.Conditional:
                     context.DrawEllipse(BpRed, null, new Point(cx, cy), r, r);
-                    var white = new Pen(Brushes.White, 1.2);
+                    var white = DrawPen(Brushes.White, 1.2);
                     context.DrawLine(white, new Point(cx - r * 0.5, cy - r * 0.3), new Point(cx + r * 0.5, cy - r * 0.3));
                     context.DrawLine(white, new Point(cx - r * 0.5, cy + r * 0.3), new Point(cx + r * 0.5, cy + r * 0.3));
                     break;
@@ -102,7 +102,7 @@ namespace codeLess.AvaloniaApp
                     context.DrawEllipse(new SolidColorBrush(gray, 0.55), null, new Point(cx, cy), r, r);
                     break;
                 case DebugBreakpointGlyph.Unverified:
-                    context.DrawEllipse(null, new Pen(new SolidColorBrush(gray), 1.3), new Point(cx, cy), r - 0.5, r - 0.5);
+                    context.DrawEllipse(null, DrawPen(DrawBrush(gray), 1.3), new Point(cx, cy), r - 0.5, r - 0.5);
                     break;
             }
             if (buf.DebugStoppedLine == docLine)
@@ -122,7 +122,7 @@ namespace codeLess.AvaloniaApp
                     c.LineTo(new Point(left, cy + h * 0.28));
                     c.EndFigure(true);
                 }
-                context.DrawGeometry(new SolidColorBrush(fill), new Pen(new SolidColorBrush(Color.FromArgb(140, 0, 0, 0)), 0.6), g);
+                context.DrawGeometry(DrawBrush(fill), DrawPen(DrawBrush(Color.FromArgb(140, 0, 0, 0)), 0.6), g);
             }
         }
     }

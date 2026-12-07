@@ -21,6 +21,8 @@ namespace codeLess.AvaloniaApp
                 return;
             }
             codeLess.Studio.ApplicationSession.StartPrimaryServer();
+            // After the forward check, so a second instance that only hands its arguments over does not overwrite the profile.
+            codeLess.Studio.StartupJitProfile.Start(codeLess.Studio.RymiqEndpoints.ClientVersion);
 
             EnsureDeveloperPathOnUnix();
             RegisterCrashGuards();

@@ -301,8 +301,10 @@ namespace codeLess.Studio
         }
 
         /// <summary>
-        /// Breadth-first walk of <paramref name="roots"/> honouring excluded folder names, the "files to exclude" filter
-        /// (folders are pruned) and the "files to include" filter (applied to files). Known binary extensions are skipped.
+        /// All searchable files under <paramref name="roots"/>, sorted like VS Code's results (path order). Honours excluded
+        /// folder names, .gitignore, the "files to exclude" filter (folders are pruned) and the "files to include" filter
+        /// (applied to files); known binary extensions are skipped. At most <paramref name="maxFiles"/> files (the first in
+        /// path order).
         /// </summary>
         public static List<string> EnumerateSearchFiles(
             IEnumerable<string> roots,
@@ -314,32 +316,224 @@ namespace codeLess.Studio
             CancellationToken ct)
         {
             List<string> results = new List<string>();
-            if (roots == null) return results;
-            // Excluded folder names + .gitignore (VS Code: files.exclude / search.exclude + search.useIgnoreFiles).
-            string rulesRoot = workspaceRoot;
-            if (string.IsNullOrEmpty(rulesRoot)) foreach (string r0 in roots) { rulesRoot = r0; break; }
-            WorkspaceIgnoreRules ignoreRules = new WorkspaceIgnoreRules(rulesRoot, excludedFolders ?? DefaultExcludedFolders, RespectGitIgnore);
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool hasInclude = include != null && !include.IsEmpty;
-            bool hasExclude = exclude != null && !exclude.IsEmpty;
+            if (roots == null || ct.IsCancellationRequested) return results;
+            OrderedWalk walk = new OrderedWalk(roots, workspaceRoot, excludedFolders, include, exclude, ct);
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // overlapping roots
+            walk.Run(delegate(string f) { if (seen.Add(f)) results.Add(f); return results.Count < maxFiles; });
+            // Each root is already in path order; sorting also orders several roots like one list.
+            results.Sort(ComparePathsForResults);
+            return results;
+        }
 
-            Queue<string> dirs = new Queue<string>();
-            foreach (string r in roots)
-            {
-                if (!string.IsNullOrEmpty(r) && Directory.Exists(r) && seen.Add(Path.GetFullPath(r)))
-                    dirs.Enqueue(Path.GetFullPath(r));
-            }
-            seen.Clear();
+        /// <summary>
+        /// Find in Files over a folder walk: <see cref="EnumerateSearchFiles"/> + <see cref="Search"/> overlapped, so files
+        /// are searched while later folders are still being listed. Results stream through <paramref name="onFileMatches"/>
+        /// in the same path order as the two-step version. <paramref name="extraFiles"/> (open editors outside every root)
+        /// are searched after the walk.
+        /// </summary>
+        public static WorkspaceSearchResult SearchWorkspace(
+            IEnumerable<string> roots,
+            string workspaceRoot,
+            IEnumerable<string> excludedFolders,
+            GlobPathFilter include,
+            GlobPathFilter exclude,
+            int maxFiles,
+            IEnumerable<string> extraFiles,
+            string query,
+            WorkspaceSearchOptions options,
+            CancellationToken ct,
+            Action<List<WorkspaceSearchMatch>> onFileMatches)
+        {
+            WorkspaceSearchResult early = new WorkspaceSearchResult();
+            if (string.IsNullOrEmpty(query)) return early;
+            string err;
+            CompileSearchRegex(query, options ?? new WorkspaceSearchOptions(), out err);
+            if (err != null) { early.Error = err; return early; }
 
-            while (dirs.Count > 0 && results.Count < maxFiles)
+            List<string> rootList = new List<string>();
+            if (roots != null) rootList.AddRange(roots);
+            rootList.Sort(ComparePathsForResults);
+            List<string> extras = extraFiles == null ? new List<string>() : new List<string>(extraFiles);
+
+            using (CancellationTokenSource walkCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            using (System.Collections.Concurrent.BlockingCollection<string> queue = new System.Collections.Concurrent.BlockingCollection<string>())
             {
-                if (ct.IsCancellationRequested) break;
-                string current = dirs.Dequeue();
+                CancellationToken walkToken = walkCts.Token;
+                Task producer = Task.Factory.StartNew(delegate
+                {
+                    try
+                    {
+                        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        int count = 0;
+                        OrderedWalk walk = new OrderedWalk(rootList, workspaceRoot, excludedFolders, include, exclude, walkToken);
+                        walk.Threads = Math.Max(1, WalkParallelism / 2);
+                        walk.Run(delegate(string f)
+                        {
+                            if (!seen.Add(f)) return true;
+                            queue.Add(f);
+                            return ++count < maxFiles;
+                        });
+                        foreach (string f in extras)
+                            if (!walkToken.IsCancellationRequested && !string.IsNullOrEmpty(f) && seen.Add(f)) queue.Add(f);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (InvalidOperationException) { }
+                    finally
+                    {
+                        try { queue.CompleteAdding(); } catch { }
+                    }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+                WorkspaceSearchResult result;
                 try
                 {
-                    foreach (string file in Directory.EnumerateFiles(current))
+                    result = SearchCore(workspaceRoot, delegate(List<string> batch, int max)
                     {
-                        if (ct.IsCancellationRequested) break;
+                        string first;
+                        try { if (!queue.TryTake(out first, Timeout.Infinite, ct)) return false; }
+                        catch (OperationCanceledException) { return false; }
+                        batch.Add(first);
+                        string more;
+                        while (batch.Count < max && queue.TryTake(out more)) batch.Add(more);
+                        return true;
+                    }, query, options, ct, onFileMatches);
+                }
+                finally
+                {
+                    walkCts.Cancel(); // the search may stop early (result limit / cancel): stop listing folders too
+                    try { producer.Wait(); } catch { }
+                }
+                if (ct.IsCancellationRequested) result.Cancelled = true;
+                return result;
+            }
+        }
+
+        /// <summary>
+        /// Depth-first walk in result (path) order with folders listed ahead of it by helper threads: entries of a folder
+        /// are sorted by name, folders as "name/", which is exactly the order of the full-path sort. The walking thread
+        /// lists a folder itself when no helper has reached it yet, so it never waits on queue order.
+        /// </summary>
+        private sealed class OrderedWalk
+        {
+            private sealed class Node
+            {
+                public string Path;
+                public int Depth;
+                public int State; // 0 = pending, 1 = being listed, 2 = listed
+                public readonly ManualResetEventSlim Listed = new ManualResetEventSlim(false);
+                public List<object> Entries; // string = file, Node = folder, in path order
+            }
+
+            private readonly List<string> roots = new List<string>();
+            private readonly string workspaceRoot;
+            private readonly WorkspaceIgnoreRules ignoreRules;
+            private readonly GlobPathFilter include, exclude;
+            private readonly bool hasInclude, hasExclude;
+            private readonly CancellationToken ct;
+            private readonly System.Collections.Concurrent.BlockingCollection<Node> prefetch = new System.Collections.Concurrent.BlockingCollection<Node>();
+            private volatile bool stopped;
+            /// <summary>Total threads listing folders, including the walking thread.</summary>
+            public int Threads = WalkParallelism;
+
+            public OrderedWalk(IEnumerable<string> roots, string workspaceRoot, IEnumerable<string> excludedFolders,
+                GlobPathFilter include, GlobPathFilter exclude, CancellationToken ct)
+            {
+                HashSet<string> seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string r in roots)
+                {
+                    if (string.IsNullOrEmpty(r)) continue;
+                    string full;
+                    try { full = System.IO.Path.GetFullPath(r); } catch { continue; }
+                    if (Directory.Exists(full) && seenRoots.Add(full)) this.roots.Add(full);
+                }
+                // Excluded folder names + .gitignore (VS Code: files.exclude / search.exclude + search.useIgnoreFiles).
+                string rulesRoot = workspaceRoot;
+                if (string.IsNullOrEmpty(rulesRoot) && this.roots.Count > 0) rulesRoot = this.roots[0];
+                this.workspaceRoot = workspaceRoot;
+                ignoreRules = new WorkspaceIgnoreRules(rulesRoot, excludedFolders ?? DefaultExcludedFolders, RespectGitIgnore);
+                this.include = include;
+                this.exclude = exclude;
+                hasInclude = include != null && !include.IsEmpty;
+                hasExclude = exclude != null && !exclude.IsEmpty;
+                this.ct = ct;
+            }
+
+            /// <summary>Calls <paramref name="emit"/> for each file in path order until it returns false or the walk ends.</summary>
+            public void Run(Func<string, bool> emit)
+            {
+                if (roots.Count == 0) return;
+                int helpers = Math.Max(0, Threads - 1);
+                List<Thread> threads = new List<Thread>();
+                for (int i = 0; i < helpers; i++)
+                {
+                    Thread t = new Thread(HelperLoop);
+                    t.IsBackground = true;
+                    t.Name = "codeLess search walk";
+                    t.Start();
+                    threads.Add(t);
+                }
+                try
+                {
+                    foreach (string r in roots)
+                    {
+                        if (stopped || ct.IsCancellationRequested) break;
+                        Node n = new Node();
+                        n.Path = r;
+                        Visit(n, emit);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    stopped = true;
+                    try { prefetch.CompleteAdding(); } catch { }
+                    foreach (Thread t in threads) t.Join();
+                    prefetch.Dispose();
+                }
+            }
+
+            private void HelperLoop()
+            {
+                try
+                {
+                    foreach (Node n in prefetch.GetConsumingEnumerable())
+                    {
+                        if (stopped || ct.IsCancellationRequested) break;
+                        if (Interlocked.CompareExchange(ref n.State, 1, 0) == 0) List(n);
+                    }
+                }
+                catch { }
+            }
+
+            private void Visit(Node n, Func<string, bool> emit)
+            {
+                if (Interlocked.CompareExchange(ref n.State, 1, 0) == 0) List(n);
+                else n.Listed.Wait(ct);
+                List<object> entries = n.Entries;
+                n.Entries = null; // visited once: let the listing go
+                if (entries == null) return;
+                foreach (object e in entries)
+                {
+                    if (stopped || ct.IsCancellationRequested) return;
+                    string file = e as string;
+                    if (file != null)
+                    {
+                        if (!emit(file)) { stopped = true; return; }
+                    }
+                    else Visit((Node)e, emit);
+                }
+            }
+
+            private void List(Node n)
+            {
+                List<KeyValuePair<string, object>> keyed = new List<KeyValuePair<string, object>>();
+                try
+                {
+                    List<string> rawFiles = new List<string>();
+                    List<string> rawDirs = new List<string>();
+                    ListDirectory(n.Path, rawFiles, rawDirs);
+                    foreach (string file in rawFiles)
+                    {
                         if (ignoreRules.IsIgnoredFile(file)) continue;
                         if (hasInclude || hasExclude)
                         {
@@ -347,28 +541,69 @@ namespace codeLess.Studio
                             if (hasExclude && exclude.IsMatch(file, rel)) continue;
                             if (hasInclude && !include.IsMatch(file, rel)) continue;
                         }
-                        if (!seen.Add(file)) continue;
-                        results.Add(file);
-                        if (results.Count >= maxFiles) break;
+                        keyed.Add(new KeyValuePair<string, object>(System.IO.Path.GetFileName(file), file));
                     }
-                    if (ct.IsCancellationRequested) break;
-                    List<string> subs = new List<string>();
-                    foreach (string sub in Directory.EnumerateDirectories(current))
+                    if (n.Depth < WorkspaceIgnoreRules.MaxWalkDepth)
                     {
-                        if (ct.IsCancellationRequested) break;
-                        string name = Path.GetFileName(sub);
-                        if (string.IsNullOrEmpty(name) || ignoreRules.IsExcludedDirectory(sub)) continue;
-                        if (hasExclude && exclude.IsMatch(sub, GetRelative(workspaceRoot, sub))) continue;
-                        subs.Add(sub);
+                        foreach (string sub in rawDirs)
+                        {
+                            string name = System.IO.Path.GetFileName(sub);
+                            if (string.IsNullOrEmpty(name) || ignoreRules.IsExcludedDirectory(sub)) continue;
+                            if (hasExclude && exclude.IsMatch(sub, GetRelative(workspaceRoot, sub))) continue;
+                            Node child = new Node();
+                            child.Path = sub;
+                            child.Depth = n.Depth + 1;
+                            keyed.Add(new KeyValuePair<string, object>(name + "/", child));
+                        }
                     }
-                    subs.Sort(StringComparer.OrdinalIgnoreCase);
-                    foreach (string s in subs) dirs.Enqueue(s);
+                    keyed.Sort(delegate(KeyValuePair<string, object> a, KeyValuePair<string, object> b)
+                    {
+                        return string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase);
+                    });
                 }
                 catch { }
+                List<object> entries = new List<object>(keyed.Count);
+                foreach (KeyValuePair<string, object> kv in keyed) entries.Add(kv.Value);
+                n.Entries = entries;
+                Volatile.Write(ref n.State, 2);
+                n.Listed.Set();
+                if (stopped) return;
+                foreach (KeyValuePair<string, object> kv in keyed)
+                {
+                    Node child = kv.Value as Node;
+                    if (child == null) continue;
+                    try { prefetch.Add(child); } catch { return; } // walk finished
+                }
             }
-            // VS Code orders results alphabetically by path (folders and files), independent of file-system order.
-            results.Sort(ComparePathsForResults);
-            return results;
+        }
+
+        /// <summary>
+        /// Threads listing folders for <see cref="EnumerateSearchFiles"/> (1 = sequential). <see cref="SearchWorkspace"/> uses
+        /// half as many, since its file readers compete for the same file-system calls (measured on a 38k-file repository).
+        /// </summary>
+        public static int WalkParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
+
+        /// <summary>Lists one folder in a single pass: files and sub-folders (symlinked folders count as folders, as before).</summary>
+        private static void ListDirectory(string dir, List<string> files, List<string> dirs)
+        {
+#if NET8_0_OR_GREATER
+            EnumerationOptions eo = new EnumerationOptions();
+            eo.IgnoreInaccessible = true;
+            eo.AttributesToSkip = 0;
+            eo.RecurseSubdirectories = false;
+            System.IO.Enumeration.FileSystemEnumerable<KeyValuePair<string, bool>> en =
+                new System.IO.Enumeration.FileSystemEnumerable<KeyValuePair<string, bool>>(dir,
+                    (ref System.IO.Enumeration.FileSystemEntry e) => new KeyValuePair<string, bool>(e.ToFullPath(), e.IsDirectory), eo);
+            foreach (KeyValuePair<string, bool> kv in en)
+            {
+                if (kv.Value) dirs.Add(kv.Key); else files.Add(kv.Key);
+            }
+#else
+            foreach (FileSystemInfo e in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+            {
+                if ((e.Attributes & FileAttributes.Directory) != 0) dirs.Add(e.FullName); else files.Add(e.FullName);
+            }
+#endif
         }
 
         private static int ComparePathsForResults(string a, string b)
@@ -465,8 +700,31 @@ namespace codeLess.Studio
             CancellationToken ct,
             Action<List<WorkspaceSearchMatch>> onFileMatches)
         {
-            WorkspaceSearchResult result = new WorkspaceSearchResult();
             if (string.IsNullOrEmpty(query) || files == null)
+                return new WorkspaceSearchResult();
+            IList<string> list = files as IList<string>;
+            if (list == null) list = new List<string>(files);
+            int next = 0;
+            return SearchCore(workspaceRoot, delegate(List<string> batch, int max)
+            {
+                if (next >= list.Count) return false;
+                int end = Math.Min(list.Count, next + max);
+                for (; next < end; next++) batch.Add(list[next]);
+                return true;
+            }, query, options, ct, onFileMatches);
+        }
+
+        /// <summary>Search over files pulled in batches from <paramref name="nextBatch"/> (fills the list; false = no more files).</summary>
+        private static WorkspaceSearchResult SearchCore(
+            string workspaceRoot,
+            Func<List<string>, int, bool> nextBatch,
+            string query,
+            WorkspaceSearchOptions options,
+            CancellationToken ct,
+            Action<List<WorkspaceSearchMatch>> onFileMatches)
+        {
+            WorkspaceSearchResult result = new WorkspaceSearchResult();
+            if (string.IsNullOrEmpty(query))
                 return result;
 
             if (options == null) options = new WorkspaceSearchOptions();
@@ -481,25 +739,27 @@ namespace codeLess.Studio
             StringComparison cmp = options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
             // Literal needle usable to reject a whole file cheaply (plain and whole-word searches).
             string quickRejectNeedle = options.UseRegex ? null : query;
+            ByteNeedle byteNeedle = quickRejectNeedle != null ? ByteNeedle.Create(quickRejectNeedle, options.CaseSensitive) : null;
             int maxResults = options.MaxResults > 0 ? options.MaxResults : 10000;
 
             // Files are read and scanned in parallel batches (I/O bound on many small files) and merged in input order,
             // so results and onFileMatches callbacks keep the same deterministic order as a sequential scan.
-            List<string> fileList = files as List<string>;
-            if (fileList == null) fileList = new List<string>(files);
-            int batchSize = 64;
-            for (int b0 = 0; b0 < fileList.Count; b0 += batchSize)
+            int batchSize = SearchParallelism > 1 ? 256 : 64;
+            List<string> fileList = new List<string>(batchSize);
+            while (true)
             {
                 if (ct.IsCancellationRequested) { result.Cancelled = true; break; }
-                int n = Math.Min(batchSize, fileList.Count - b0);
+                fileList.Clear();
+                if (!nextBatch(fileList, batchSize) || fileList.Count == 0) break;
+                int n = fileList.Count;
                 FileScanResult[] slots = new FileScanResult[n];
                 int remaining = maxResults - result.Matches.Count;
-                int baseIndex = b0;
+                int baseIndex = 0;
                 WorkspaceSearchOptions opts = options;
                 if (SearchParallelism <= 1 || n == 1)
                 {
                     for (int k = 0; k < n; k++)
-                        slots[k] = ScanOneFile(fileList[baseIndex + k], workspaceRoot, query, rx, cmp, quickRejectNeedle, opts, remaining, ct);
+                        slots[k] = ScanOneFile(fileList[baseIndex + k], workspaceRoot, query, rx, cmp, quickRejectNeedle, byteNeedle, opts, remaining, ct);
                 }
                 else
                 {
@@ -507,7 +767,7 @@ namespace codeLess.Studio
                     po.MaxDegreeOfParallelism = SearchParallelism;
                     System.Threading.Tasks.Parallel.For(0, n, po, delegate (int k)
                     {
-                        slots[k] = ScanOneFile(fileList[baseIndex + k], workspaceRoot, query, rx, cmp, quickRejectNeedle, opts, remaining, ct);
+                        slots[k] = ScanOneFile(fileList[baseIndex + k], workspaceRoot, query, rx, cmp, quickRejectNeedle, byteNeedle, opts, remaining, ct);
                     });
                 }
                 bool stop = false;
@@ -543,7 +803,7 @@ namespace codeLess.Studio
         }
 
         /// <summary>Degree of parallelism for Find in Files (file reads + scanning). 1 = sequential.</summary>
-        public static int SearchParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
+        public static int SearchParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount));
 
         private sealed class FileScanResult
         {
@@ -554,7 +814,7 @@ namespace codeLess.Studio
         }
 
         private static FileScanResult ScanOneFile(string fp, string workspaceRoot, string query, Regex rx, StringComparison cmp,
-            string quickRejectNeedle, WorkspaceSearchOptions options, int maxMatches, CancellationToken ct)
+            string quickRejectNeedle, ByteNeedle byteNeedle, WorkspaceSearchOptions options, int maxMatches, CancellationToken ct)
         {
             FileScanResult fr = new FileScanResult();
             if (ct.IsCancellationRequested) { fr.Cancelled = true; return fr; }
@@ -568,9 +828,20 @@ namespace codeLess.Studio
                 }
                 else
                 {
-                    FileInfo fi = new FileInfo(fp);
-                    if (!fi.Exists || fi.Length > options.MaxFileSizeBytes) return fr;
-                    text = ReadTextFileForSearch(fp);
+                    // Read into a per-thread buffer and reject files without the needle on the raw bytes: most files of a
+                    // workspace do not match, and decoding each one to UTF-16 first was most of the search time.
+                    int len;
+                    byte[] bytes = ReadFileIntoThreadBuffer(fp, options.MaxFileSizeBytes, out len);
+                    if (bytes == null) return fr;
+                    int textStart;
+                    Encoding enc = DetectSearchEncoding(bytes, len, out textStart);
+                    if (enc == null) return fr; // binary
+                    if (byteNeedle != null && enc is UTF8Encoding && !byteNeedle.MayMatch(bytes, textStart, len - textStart))
+                    {
+                        fr.Searched = true;
+                        return fr;
+                    }
+                    text = enc.GetString(bytes, textStart, len - textStart);
                 }
             }
             catch { text = null; }
@@ -662,6 +933,156 @@ namespace codeLess.Studio
             match.PreviewMatchStart = Math.Max(0, Math.Min(pStart, preview.Length));
             match.PreviewMatchLength = pLen;
             return match;
+        }
+
+        [ThreadStatic] private static byte[] threadReadBuffer;
+
+        /// <summary>
+        /// Reads <paramref name="path"/> into this thread's reusable buffer (no per-file array). Returns null when the file
+        /// is missing, unreadable or larger than <paramref name="maxBytes"/>; the buffer is only valid until the next call.
+        /// </summary>
+        internal static byte[] ReadFileIntoThreadBuffer(string path, long maxBytes, out int length)
+        {
+            length = 0;
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan))
+            {
+                long size = fs.Length;
+                if (size > maxBytes || size > int.MaxValue) return null;
+                byte[] buf = threadReadBuffer;
+                if (buf == null || buf.Length < size)
+                {
+                    long cap = Math.Max(size, 64 * 1024);
+                    if (buf != null && size <= 256 * 1024) cap = Math.Max(cap, Math.Min((long)buf.Length * 2, 256 * 1024));
+                    buf = new byte[cap];
+                    // Keep at most 256 KB per worker thread (most source files fit); bigger files get a one-off array.
+                    if (cap <= 256 * 1024) threadReadBuffer = buf;
+                }
+                int total = 0;
+                while (total < size)
+                {
+                    int n = fs.Read(buf, total, (int)size - total);
+                    if (n <= 0) break;
+                    total += n;
+                }
+                length = total;
+                return buf;
+            }
+        }
+
+        /// <summary>Text encoding for search: UTF-16 by BOM, otherwise UTF-8 (BOM skipped); null for binary (NUL bytes).</summary>
+        internal static Encoding DetectSearchEncoding(byte[] bytes, int len, out int textStart)
+        {
+            textStart = 0;
+            if (len >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) { textStart = 2; return Encoding.Unicode; }
+            if (len >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) { textStart = 2; return Encoding.BigEndianUnicode; }
+            int probe = Math.Min(len, 8000);
+#if NET8_0_OR_GREATER
+            if (new ReadOnlySpan<byte>(bytes, 0, probe).IndexOf((byte)0) >= 0) return null;
+#else
+            if (Array.IndexOf(bytes, (byte)0, 0, probe) >= 0) return null;
+#endif
+            if (len >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) textStart = 3;
+            return Utf8Decoder;
+        }
+
+        private static readonly Encoding Utf8Decoder = new UTF8Encoding(false);
+
+        /// <summary>
+        /// Byte-level pre-filter for literal searches on UTF-8 text. <see cref="MayMatch"/> returning false proves the decoded
+        /// text has no match (same Ordinal / OrdinalIgnoreCase semantics); true means "decode and search properly".
+        /// </summary>
+        internal sealed class ByteNeedle
+        {
+            private byte[] exact;      // UTF-8 bytes (case-sensitive)
+            private byte[] lower;      // ASCII-lowercased bytes (case-insensitive, ASCII needle)
+            private byte[] upper;
+            private bool foldsFromNonAscii; // needle has i/s, which U+0131 / U+017F also match under OrdinalIgnoreCase
+
+            public static ByteNeedle Create(string needle, bool caseSensitive)
+            {
+                if (string.IsNullOrEmpty(needle) || needle.IndexOf('\uFFFD') >= 0) return null;
+                ByteNeedle n = new ByteNeedle();
+                if (caseSensitive)
+                {
+                    n.exact = new UTF8Encoding(false).GetBytes(needle);
+                    return n;
+                }
+                foreach (char c in needle) if (c > 0x7F) return null; // non-ASCII + ignore case: no byte shortcut
+                n.lower = new byte[needle.Length];
+                n.upper = new byte[needle.Length];
+                for (int i = 0; i < needle.Length; i++)
+                {
+                    char c = needle[i];
+                    n.lower[i] = (byte)char.ToLowerInvariant(c);
+                    n.upper[i] = (byte)char.ToUpperInvariant(c);
+                    if (c == 'i' || c == 'I' || c == 's' || c == 'S') n.foldsFromNonAscii = true;
+                }
+                return n;
+            }
+
+            public bool MayMatch(byte[] b, int start, int count)
+            {
+                if (exact != null) return IndexOfExact(b, start, count, exact) >= 0;
+                if (IndexOfIgnoreAsciiCase(b, start, count) >= 0) return true;
+                return foldsFromNonAscii && HasNonAscii(b, start, count);
+            }
+
+            private static int IndexOfExact(byte[] b, int start, int count, byte[] n)
+            {
+#if NET8_0_OR_GREATER
+                int r = new ReadOnlySpan<byte>(b, start, count).IndexOf(n);
+                return r < 0 ? -1 : start + r;
+#else
+                int last = start + count - n.Length;
+                byte f = n[0];
+                for (int i = start; i <= last; i++)
+                {
+                    i = Array.IndexOf(b, f, i, last - i + 1);
+                    if (i < 0) return -1;
+                    int k = 1;
+                    while (k < n.Length && b[i + k] == n[k]) k++;
+                    if (k == n.Length) return i;
+                }
+                return -1;
+#endif
+            }
+
+            private int IndexOfIgnoreAsciiCase(byte[] b, int start, int count)
+            {
+                int m = lower.Length;
+                int end = start + count;
+                int last = end - m;
+                byte l0 = lower[0], u0 = upper[0];
+                int i = start;
+                while (i <= last)
+                {
+#if NET8_0_OR_GREATER
+                    int r = l0 == u0 ? new ReadOnlySpan<byte>(b, i, last - i + 1).IndexOf(l0)
+                                     : new ReadOnlySpan<byte>(b, i, last - i + 1).IndexOfAny(l0, u0);
+                    if (r < 0) return -1;
+                    i += r;
+#else
+                    while (i <= last && b[i] != l0 && b[i] != u0) i++;
+                    if (i > last) return -1;
+#endif
+                    int k = 1;
+                    while (k < m && (b[i + k] == lower[k] || b[i + k] == upper[k])) k++;
+                    if (k == m) return i;
+                    i++;
+                }
+                return -1;
+            }
+
+            private static bool HasNonAscii(byte[] b, int start, int count)
+            {
+#if NET8_0_OR_GREATER
+                return new ReadOnlySpan<byte>(b, start, count).IndexOfAnyInRange((byte)0x80, (byte)0xFF) >= 0;
+#else
+                int end = start + count;
+                for (int i = start; i < end; i++) if (b[i] >= 0x80) return true;
+                return false;
+#endif
+            }
         }
 
         /// <summary>Reads a text file for searching; returns null for binary content (NUL bytes without a UTF-16 BOM).</summary>

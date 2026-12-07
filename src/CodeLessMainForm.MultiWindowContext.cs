@@ -18,6 +18,9 @@ namespace codeLess.Studio
                 Environment.Exit(0);
                 return;
             }
+            // Multicore JIT for startup (no admin rights needed, unlike NGen). After the forward check, so a second instance
+            // that only hands its arguments over does not overwrite the profile.
+            StartupJitProfile.Start(RymiqEndpoints.ClientVersion);
 
             ApplicationSession.OnMessageReceived = (msg, ack) =>
             {

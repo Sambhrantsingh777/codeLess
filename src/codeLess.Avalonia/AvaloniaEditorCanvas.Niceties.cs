@@ -202,7 +202,7 @@ namespace codeLess.AvaloniaApp
             foreach (var tk in tokens)
             {
                 var tf = tk.IsBold ? CachedFontBold : (tk.IsItalic ? CachedFontItalic : CachedFontRegular);
-                var brush = new SolidColorBrush(tk.Color);
+                var brush = DrawBrush(tk.Color);
                 string t = tk.Text ?? "";
                 for (int ci = 0; ci < t.Length; ci++)
                 {
@@ -235,8 +235,8 @@ namespace codeLess.AvaloniaApp
                 List<int> cols = EditorIndentGuides.GuideColumns(lines, docLine, tab, session.Brackets.Profile.IndentBased);
                 if (cols.Count > 0)
                 {
-                    var pen = new Pen(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.IndentGuide(Theme, Theme.BgEditor))), 1);
-                    var activePen = new Pen(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.IndentGuideActive(Theme, Theme.BgEditor))), 1);
+                    var pen = DrawPen(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.IndentGuide(Theme, Theme.BgEditor))), 1);
+                    var activePen = DrawPen(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.IndentGuideActive(Theme, Theme.BgEditor))), 1);
                     foreach (int c in cols)
                     {
                         double x = Math.Round(codeBaseX + c * CharWidth) + 0.5;
@@ -253,7 +253,7 @@ namespace codeLess.AvaloniaApp
                 double x = Math.Round(codeBaseX + col * CharWidth) + 0.5;
                 if (x >= GutterWidth + 2 && x <= codeAreaRight)
                 {
-                    var pen = new Pen(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.BracketPairGuide(Theme, activeBracketPair.Level))), 1);
+                    var pen = DrawPen(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.BracketPairGuide(Theme, activeBracketPair.Level))), 1);
                     context.DrawLine(pen, new Point(x, y), new Point(x, y + LineHeight));
                 }
             }
@@ -325,9 +325,9 @@ namespace codeLess.AvaloniaApp
             var matches = new List<OccurrenceMatch>();
             EditorOccurrences.FindInLine(lineText, docLine, occurrenceTarget, occurrenceWholeWord, true, matches);
             if (matches.Count == 0) return;
-            var fill = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(occurrenceWholeWord ? UiTokens.WordHighlightBackground(Theme) : UiTokens.SelectionHighlightBackground(Theme)));
+            var fill = DrawBrush(AvaloniaColorHelper.ToAvColor(occurrenceWholeWord ? UiTokens.WordHighlightBackground(Theme) : UiTokens.SelectionHighlightBackground(Theme)));
             var borderColor = UiTokens.WordHighlightBorder(Theme);
-            Pen border = borderColor.A == 0 ? null : new Pen(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(borderColor)), 1);
+            IPen border = borderColor.A == 0 ? null : DrawPen(DrawBrush(AvaloniaColorHelper.ToAvColor(borderColor)), 1);
             foreach (var m in matches)
             {
                 int s0 = Math.Max(m.Col, vr.Start), e0 = vr.IsLastRow ? m.Col + m.Length : Math.Min(m.Col + m.Length, vr.End);
@@ -368,10 +368,10 @@ namespace codeLess.AvaloniaApp
             if (buf.FoldedBlockRanges.Count > 0) sticky.RemoveAll(l => buf.FoldedBlockRanges.ContainsKey(l));
             if (sticky.Count == 0) return;
             lastStickyLines = sticky;
-            var bg = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.StickyScrollBackground(Theme)));
-            var hover = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.StickyScrollHover(Theme)));
-            var gutter = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.GutterBg));
-            var lnBrush = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary));
+            var bg = DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.StickyScrollBackground(Theme)));
+            var hover = DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.StickyScrollHover(Theme)));
+            var gutter = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.GutterBg));
+            var lnBrush = DrawBrush(AvaloniaColorHelper.ToAvColor(Theme.TextSecondary));
             for (int i = 0; i < sticky.Count; i++)
             {
                 int docLine = sticky[i];

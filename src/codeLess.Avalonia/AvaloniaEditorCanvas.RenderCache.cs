@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
 using codeLess.Studio;
 
@@ -128,12 +129,44 @@ namespace codeLess.AvaloniaApp
             return true;
         }
 
+        // Brushes and pens for drawing. Mutable SolidColorBrush / Pen objects carry an Avalonia property store and raise
+        // change notifications on construction; creating ~60 of them every frame was most of the garbage per keystroke
+        // (allocation profile, 50k-line typing bench). Immutable ones are cached per colour (and width).
+        private readonly Dictionary<uint, ImmutableSolidColorBrush> drawBrushCache = new Dictionary<uint, ImmutableSolidColorBrush>();
+        private readonly Dictionary<(uint, double), ImmutablePen> drawPenCache = new Dictionary<(uint, double), ImmutablePen>();
+
+        internal ImmutableSolidColorBrush DrawBrush(Color c)
+        {
+            uint key = c.ToUInt32();
+            if (!drawBrushCache.TryGetValue(key, out var b))
+            {
+                if (drawBrushCache.Count > 1024) drawBrushCache.Clear();
+                drawBrushCache[key] = b = new ImmutableSolidColorBrush(c);
+            }
+            return b;
+        }
+
+        internal IPen DrawPen(IBrush brush, double thickness)
+        {
+            if (brush is ISolidColorBrush sb && sb.Opacity == 1.0 && sb.Transform == null)
+            {
+                var key = (sb.Color.ToUInt32(), thickness);
+                if (!drawPenCache.TryGetValue(key, out var p))
+                {
+                    if (drawPenCache.Count > 1024) drawPenCache.Clear();
+                    drawPenCache[key] = p = new ImmutablePen(DrawBrush(sb.Color), thickness);
+                }
+                return p;
+            }
+            return new Pen(brush, thickness);
+        }
+
         private IBrush RunBrush(Color c)
         {
             if (!runBrushCache.TryGetValue(c, out var b))
             {
                 if (runBrushCache.Count > 512) runBrushCache.Clear();
-                runBrushCache[c] = b = new SolidColorBrush(c);
+                runBrushCache[c] = b = new ImmutableSolidColorBrush(c);
             }
             return b;
         }

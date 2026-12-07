@@ -172,7 +172,8 @@ namespace codeLess.Studio
         private readonly string root;
         private readonly HashSet<string> excludedNames;
         private readonly bool useGitIgnore;
-        private readonly Dictionary<string, GitIgnoreFile> gitignoreCache = new Dictionary<string, GitIgnoreFile>(StringComparer.Ordinal);
+        // Lock-free reads: the parallel Find in Files walk asks for every file's folder chain from several threads.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, GitIgnoreFile> gitignoreCache = new System.Collections.Concurrent.ConcurrentDictionary<string, GitIgnoreFile>(StringComparer.Ordinal);
         private readonly Dictionary<string, bool> nugetCache = new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly object cacheLock = new object();
         private GitIgnoreFile infoExclude;
@@ -247,20 +248,17 @@ namespace codeLess.Studio
 
         private GitIgnoreFile GetGitIgnore(string dir)
         {
-            lock (cacheLock)
-            {
-                GitIgnoreFile f;
-                if (gitignoreCache.TryGetValue(dir, out f)) return f;
-            }
+            GitIgnoreFile f;
+            if (gitignoreCache.TryGetValue(dir, out f)) return f;
             GitIgnoreFile loaded = GitIgnoreFile.Load(dir, Path.Combine(dir, ".gitignore"));
-            lock (cacheLock) { gitignoreCache[dir] = loaded; }
+            gitignoreCache[dir] = loaded;
             return loaded;
         }
 
         /// <summary>Forget cached .gitignore contents (call when a .gitignore file changes).</summary>
         public void InvalidateGitIgnoreCache()
         {
-            lock (cacheLock) { gitignoreCache.Clear(); }
+            gitignoreCache.Clear();
         }
 
         /// <summary>

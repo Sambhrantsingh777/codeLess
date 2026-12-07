@@ -201,7 +201,7 @@ namespace codeLess.AvaloniaApp
             IsScrollbarSliderShown = show && vGeom.Visible;
 
             // the ruler: transparent track with VS Code's 1 px border on its left edge
-            context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerBorder(Theme))), new Rect(x, 0, 1, h));
+            context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerBorder(Theme))), new Rect(x, 0, 1, h));
 
             // overview marks (always visible), on the same scale as the slider
             var findLines = owner.FindMatches.Count > 0 ? owner.FindMatches.Select(m => m.Line) : null;
@@ -216,7 +216,7 @@ namespace codeLess.AvaloniaApp
             foreach (var m in lastRulerMarks)
             {
                 if (!brushes.TryGetValue(m.Kind, out var br))
-                    brushes[m.Kind] = br = new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerMark(Theme, m.Kind)));
+                    brushes[m.Kind] = br = DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerMark(Theme, m.Kind)));
                 EditorOverviewRuler.LaneBounds(m.Lane, rulerW, out double lx, out double lw);
                 double my = m.Row * ppr;
                 double mh;
@@ -229,7 +229,7 @@ namespace codeLess.AvaloniaApp
             if (show && vGeom.Visible)
             {
                 var c = vDragging ? UiTokens.ScrollbarSliderActive(Theme) : (overVBar ? UiTokens.ScrollbarSliderHover(Theme) : UiTokens.ScrollbarSlider(Theme));
-                context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(c)), new Rect(x + 1, vGeom.ThumbStart, ScrollbarWidth - 1, vGeom.ThumbLength));
+                context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(c)), new Rect(x + 1, vGeom.ThumbStart, ScrollbarWidth - 1, vGeom.ThumbLength));
             }
 
             // horizontal: only without word wrap and when a line is wider than the viewport
@@ -247,7 +247,7 @@ namespace codeLess.AvaloniaApp
                     if (show)
                     {
                         var c = hDragging ? UiTokens.ScrollbarSliderActive(Theme) : (overHBar ? UiTokens.ScrollbarSliderHover(Theme) : UiTokens.ScrollbarSlider(Theme));
-                        context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(c)), new Rect(hGeom.ThumbStart, h - HorizontalScrollbarHeight, hGeom.ThumbLength, HorizontalScrollbarHeight));
+                        context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(c)), new Rect(hGeom.ThumbStart, h - HorizontalScrollbarHeight, hGeom.ThumbLength, HorizontalScrollbarHeight));
                     }
                 }
             }
@@ -272,12 +272,12 @@ namespace codeLess.AvaloniaApp
         /// <summary>One read-only row of a deleted-lines zone: red band, "−" in the gutter, the removed text highlighted.</summary>
         private void DrawDeletedRow(DrawingContext context, EditorTabBuffer b, EditorVisualRow vr, double y, double codeBaseX, double codeAreaRight)
         {
-            context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.DiffRemovedGutterBackground(Theme))), new Rect(0, y, GutterWidth, LineHeight));
-            context.FillRectangle(new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.DiffRemovedLineBackground(Theme))), new Rect(GutterWidth + 1, y, Math.Max(0, codeAreaRight - GutterWidth - 1), LineHeight));
+            context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.DiffRemovedGutterBackground(Theme))), new Rect(0, y, GutterWidth, LineHeight));
+            context.FillRectangle(DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.DiffRemovedLineBackground(Theme))), new Rect(GutterWidth + 1, y, Math.Max(0, codeAreaRight - GutterWidth - 1), LineHeight));
             if (vr.Row == 0)
             {
                 var minus = new FormattedText("−", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, CachedFontRegular, FontSizePx - 1.5,
-                    new SolidColorBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerMark(Theme, EditorOverviewRuler.KindDeleted), 255)));
+                    DrawBrush(AvaloniaColorHelper.ToAvColor(UiTokens.OverviewRulerMark(Theme, EditorOverviewRuler.KindDeleted), 255)));
                 context.DrawText(minus, new Point(GutterWidth - 30, y + (LineHeight - minus.Height) / 2.0));
             }
             string t = vr.DeletedText ?? "";

@@ -51,7 +51,8 @@ namespace codeLess.Studio
             if (buf == null || buf.Lines == null || buf.Lines.Count > 200000) return;
             ConflictLineKind kind = ConflictDecorations.KindAt(buf, docLine);
             if (kind == ConflictLineKind.None || kind == ConflictLineKind.Separator) return;
-            using (SolidBrush b = new SolidBrush(ConflictColorFor(kind)))
+            SolidBrush b;
+            using (GdiDrawCache.Brush(ConflictColorFor(kind), out b))
                 g.FillRectangle(b, GutterWidth, y, Math.Max(0, codeAreaRight - GutterWidth), LineHeight);
         }
 
@@ -82,7 +83,8 @@ namespace codeLess.Studio
                 TextRenderer.DrawText(g, p.Text, gutterFont, r, c, flags | TextFormatFlags.EndEllipsis);
                 if (hot)
                 {
-                    using (Pen pen = new Pen(c))
+                    Pen pen;
+                    using (GdiDrawCache.Pen(c, out pen))
                         g.DrawLine(pen, x, y + LineHeight - 3, x + w - 2, y + LineHeight - 3);
                 }
                 AnnotationHit hit = new AnnotationHit();
