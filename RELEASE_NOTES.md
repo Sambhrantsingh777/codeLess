@@ -1,3 +1,17 @@
+# codeLess v3.5.2
+
+## Rymiq AI
+
+- **One-click sign-in**: when you sign in to Rymiq AI from codeLess, the browser now shows an **Authorize** button; there is no code to type on the computer that started the sign-in. The code shown in codeLess (now with a **Copy code** button) is only asked for when the link is opened somewhere else, so a sign-in link someone sends you still can't be approved with a click.
+- **Account panel**: Balanced and High Thinking show how many requests used your credits ("40 requests · uses credits") instead of "unlimited"; a tier your plan doesn't include is no longer listed under usage; amounts under a cent read "<$0.01".
+
+## Fixed
+
+- **Autocomplete while signed in to Rymiq AI**: suggestions follow your Rymiq AI sign-in rather than the chat's provider picker, as Copilot does in VS Code. Before, picking a chat provider without a key (for example Anthropic with no key) silently stopped every suggestion. To use your own key for suggestions instead, set Settings → AI → **Autocomplete model**.
+- **Detached HEAD in the status bar** always shows the same 8-character hash; it no longer switches between 7 and 8 characters.
+
+---
+
 # codeLess v3.5.1
 
 > v3.5.0 was tagged but never published; this is the first 3.5 release.

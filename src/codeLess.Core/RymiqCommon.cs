@@ -154,7 +154,7 @@ namespace codeLess.Studio
 
         private static string clientVersion;
 
-        /// <summary>codeLess version ("3.5.1").</summary>
+        /// <summary>codeLess version ("3.5.2").</summary>
         public static string ClientVersion
         {
             get
@@ -199,7 +199,7 @@ namespace codeLess.Studio
             }
         }
 
-        /// <summary>Value of the User-Agent and X-Rymiq-Client headers: "codeLess/3.5.1 (macos-arm64)".</summary>
+        /// <summary>Value of the User-Agent and X-Rymiq-Client headers: "codeLess/3.5.2 (macos-arm64)".</summary>
         public static string ClientHeader
         {
             get { return "codeLess/" + ClientVersion + " (" + ClientPlatform + ")"; }
