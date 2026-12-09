@@ -3718,7 +3718,7 @@ namespace codeLess.AvaloniaApp
                 string cmdText = command ?? "";
                 if (activeTerminalSession.Control.Session != null && activeTerminalSession.Control.Session.IsRunning)
                 {
-                    activeTerminalSession.Control.WriteAutomatedInput(cmdText + "\r", echoLocallyWhenLive: true);
+                    activeTerminalSession.Control.WriteAutomatedInput(cmdText + "\r"); // the shell echoes it: a local echo drew it twice
                 }
                 else
                 {

@@ -696,6 +696,8 @@ namespace codeLess.Studio
         public bool BracketedPasteMode { get; private set; }
         public bool ApplicationCursorKeys { get; private set; }
         public bool AutoWrapMode { get; private set; }
+        /// <summary>IRM (CSI 4 h / CSI 4 l): printed characters shift the rest of the line right instead of overwriting it.</summary>
+        public bool InsertMode { get; private set; }
         public int MouseTrackingMode { get; private set; }
         public bool SgrMouseMode { get; private set; }
         public bool AlternateScrollMode { get; private set; }
@@ -989,6 +991,10 @@ namespace codeLess.Studio
 
         private void SnapCursorToIdlePromptIfDriftedInternal()
         {
+            // Only for Windows ConPTY, which repaints the screen itself after a resize. On a Unix PTY the shell owns the
+            // cursor: moving it on a guess (a blank row under a line that "looks like" a prompt) made the next echo /
+            // output overwrite that line after growing the terminal panel.
+            if (Path.DirectorySeparatorChar != '\\') return;
             if (IsAlternateScreen || CursorRow <= 0 || CursorCol != 0 || CursorRow >= Rows)
                 return;
 
@@ -1397,6 +1403,7 @@ namespace codeLess.Studio
                 pendingWrap = false;
             }
 
+            if (InsertMode) InsertBlankChars(1);
             WriteCellAt(CursorCol, ch);
 
             if (CursorCol + 1 < Cols)
@@ -1438,6 +1445,7 @@ namespace codeLess.Studio
                 pendingWrap = false;
             }
 
+            if (InsertMode) InsertBlankChars(2);
             WriteCellAt(CursorCol, first);
             WriteCellAt(CursorCol + 1, second);
 
@@ -1643,6 +1651,7 @@ namespace codeLess.Studio
             BracketedPasteMode = false;
             ApplicationCursorKeys = false;
             AutoWrapMode = true;
+            InsertMode = false;
             MouseTrackingMode = 0;
             SgrMouseMode = false;
             AlternateScrollMode = true;
@@ -1828,6 +1837,13 @@ namespace codeLess.Studio
 
             switch (finalChar)
             {
+                case 'h': // SM - Set Mode
+                case 'l': // RM - Reset Mode
+                    // Only IRM (4) matters here. It used to be ignored, so programs that type into the middle of a line
+                    // with insert mode on (vi/readline variants, REPLs, TUIs) overwrote the text after the cursor.
+                    for (int i = 0; i < nums.Length; i++)
+                        if (nums[i] == 4) InsertMode = finalChar == 'h';
+                    break;
                 case 'A': // CUU - Cursor Up
                     CursorRow = Math.Max(ScrollTop, CursorRow - p0);
                     pendingWrap = false;
