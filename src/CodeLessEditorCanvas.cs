@@ -2122,8 +2122,9 @@ namespace codeLess.Studio
             svc.ResetCooldown();
             int prev = svc.DebounceMsOverride;
             svc.DebounceMsOverride = 0;
+            svc.ExplicitInvoke = true; // intent "invoked": the server may answer with a longer block
             try { RequestInlineSuggestionWF(); }
-            finally { svc.DebounceMsOverride = prev; }
+            finally { svc.DebounceMsOverride = prev; svc.ExplicitInvoke = false; }
             return IsInlineSuggestionVisible ? "" : (svc.LastSkipReason ?? "");
         }
 

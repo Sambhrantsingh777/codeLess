@@ -102,7 +102,13 @@ namespace codeLess.Studio
         /// Rymiq AI: <c>/v1/complete</c> over the realtime WebSocket with HTTPS fallback. BYOK: a fill-in-the-middle chat
         /// prompt to <paramref name="vendor"/> (model <paramref name="autocompleteModel"/> when given). Throws on errors.
         /// </summary>
-        public async Task<string> RequestInlineCompletionRawAsync(ByokVendor vendor, InlineCompletionContext ctx, string autocompleteModel, CancellationToken ct)
+        public Task<string> RequestInlineCompletionRawAsync(ByokVendor vendor, InlineCompletionContext ctx, string autocompleteModel, CancellationToken ct)
+        {
+            return RequestInlineCompletionRawAsync(vendor, ctx, autocompleteModel, null, ct);
+        }
+
+        /// <summary>Raw completion; Rymiq AI over the WebSocket also streams the first line of a block to <paramref name="onPartial"/>.</summary>
+        public async Task<string> RequestInlineCompletionRawAsync(ByokVendor vendor, InlineCompletionContext ctx, string autocompleteModel, Action<string> onPartial, CancellationToken ct)
         {
             if (vendor == null || ctx == null) return "";
             ct.ThrowIfCancellationRequested();
@@ -113,7 +119,8 @@ namespace codeLess.Studio
                 r.Suffix = ctx.Suffix;
                 r.Language = ctx.Language;
                 r.Path = ctx.RelativePath;
-                return await RymiqAccount.Realtime.CompleteAsync(r, ct).ConfigureAwait(false);
+                r.Intent = string.IsNullOrEmpty(ctx.Intent) ? "typing" : ctx.Intent;
+                return await RymiqAccount.Realtime.CompleteAsync(r, onPartial, ct).ConfigureAwait(false);
             }
             ByokVendor v = vendor;
             if (!string.IsNullOrWhiteSpace(autocompleteModel))

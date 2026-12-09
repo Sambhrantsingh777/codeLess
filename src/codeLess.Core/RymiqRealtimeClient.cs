@@ -19,7 +19,12 @@ namespace codeLess.Studio
         public string Language = "";
         /// <summary>Workspace-relative path ("src/app.py").</summary>
         public string Path = "";
-        public int MaxTokens = 128;
+        /// <summary>0 = let the server size the answer (64 tokens for a line, 128 for a block, 256 when invoked).</summary>
+        public int MaxTokens = 0;
+        /// <summary>"typing" (default) or "invoked" (the user asked for a suggestion).</summary>
+        public string Intent = "";
+        /// <summary>WebSocket only: the server may send the first line of a multi-line answer early (completion_partial).</summary>
+        public bool Stream;
 
         public Dictionary<string, object> ToBody()
         {
@@ -32,7 +37,9 @@ namespace codeLess.Studio
             d["suffix"] = s;
             d["language"] = Language ?? "";
             d["path"] = Path ?? "";
-            d["max_tokens"] = Math.Max(1, Math.Min(MaxTokens, 512));
+            if (MaxTokens > 0) d["max_tokens"] = Math.Max(16, Math.Min(MaxTokens, 512));
+            if (!string.IsNullOrEmpty(Intent)) d["intent"] = Intent;
+            if (Stream) d["stream"] = true;
             return d;
         }
     }
@@ -123,6 +130,8 @@ namespace codeLess.Studio
             public NetworkRequestScope Ledger;
             public CancellationTokenSource Cts = new CancellationTokenSource();
             public readonly SemaphoreSlim SendLock = new SemaphoreSlim(1, 1);
+            /// <summary>Early-first-line callbacks of streaming requests, by request id.</summary>
+            public readonly ConcurrentDictionary<string, Action<string>> Partials = new ConcurrentDictionary<string, Action<string>>();
             public readonly ConcurrentDictionary<string, TaskCompletionSource<Dictionary<string, object>>> Pending =
                 new ConcurrentDictionary<string, TaskCompletionSource<Dictionary<string, object>>>();
             public TaskCompletionSource<Dictionary<string, object>> Ready = new TaskCompletionSource<Dictionary<string, object>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -193,7 +202,17 @@ namespace codeLess.Studio
         /// Throws <see cref="RymiqApiException"/> (quota / plan / signed out ...), <see cref="NetworkBlockedException"/> in
         /// Offline Mode, OperationCanceledException, or TimeoutException.
         /// </summary>
-        public async Task<string> CompleteAsync(RymiqCompletionRequest request, CancellationToken ct)
+        public Task<string> CompleteAsync(RymiqCompletionRequest request, CancellationToken ct)
+        {
+            return CompleteAsync(request, null, ct);
+        }
+
+        /// <summary>
+        /// As <see cref="CompleteAsync(RymiqCompletionRequest, CancellationToken)"/>; over the WebSocket with
+        /// <paramref name="onPartial"/> set, asks the server to stream and calls it (receive thread) with the first line of a
+        /// multi-line answer before the final completion arrives.
+        /// </summary>
+        public async Task<string> CompleteAsync(RymiqCompletionRequest request, Action<string> onPartial, CancellationToken ct)
         {
             if (request == null) throw new ArgumentNullException("request");
             if (!account.IsSignedIn) throw RymiqApiException.NotSignedIn();
@@ -202,7 +221,7 @@ namespace codeLess.Studio
             {
                 try
                 {
-                    return await CompleteViaWebSocketAsync(request, ct).ConfigureAwait(false);
+                    return await CompleteViaWebSocketAsync(request, onPartial, ct).ConfigureAwait(false);
                 }
                 catch (RealtimeUnavailableException)
                 {
@@ -285,7 +304,25 @@ namespace codeLess.Studio
 
         // ------------------------------------------------------------------ WebSocket
 
-        private async Task<string> CompleteViaWebSocketAsync(RymiqCompletionRequest request, CancellationToken ct)
+        /// <summary>Opens the realtime socket in the background if it is not open (the first suggestion then skips connect + auth).</summary>
+        public void Prewarm()
+        {
+            if (!UseWebSocket || disposed || !account.IsSignedIn || NetworkLedger.OfflineMode) return;
+            lock (gate)
+            {
+                if (conn != null && !conn.Closed && conn.IsReady) return;
+                if (connectTask != null && !connectTask.IsCompleted) return;
+                if (DateTime.UtcNow < nextConnectAllowedUtc) return;
+            }
+            Task t = Task.Run(async delegate
+            {
+                Connection c = await EnsureConnectedAsync(CancellationToken.None).ConfigureAwait(false);
+                c.LastRequestUtc = DateTime.UtcNow; // counts as use: the idle timer starts now
+            });
+            t.ContinueWith(delegate(Task x) { Exception ignored = x.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        }
+
+        private async Task<string> CompleteViaWebSocketAsync(RymiqCompletionRequest request, Action<string> onPartial, CancellationToken ct)
         {
             Connection c = await EnsureConnectedAsync(ct).ConfigureAwait(false);
             SemaphoreSlim slots;
@@ -298,13 +335,16 @@ namespace codeLess.Studio
             string id = "c" + Interlocked.Increment(ref idCounter).ToString(System.Globalization.CultureInfo.InvariantCulture);
             TaskCompletionSource<Dictionary<string, object>> tcs = new TaskCompletionSource<Dictionary<string, object>>(TaskCreationOptions.RunContinuationsAsynchronously);
             c.Pending[id] = tcs;
+            if (onPartial != null) c.Partials[id] = onPartial;
             try
             {
                 c.LastRequestUtc = DateTime.UtcNow;
                 Dictionary<string, object> frame = new Dictionary<string, object>();
                 frame["type"] = "complete";
                 frame["id"] = id;
-                frame["body"] = request.ToBody();
+                Dictionary<string, object> body = request.ToBody();
+                if (onPartial != null) body["stream"] = true;
+                frame["body"] = body;
                 try
                 {
                     await SendFrameAsync(c, frame).ConfigureAwait(false);
@@ -362,6 +402,8 @@ namespace codeLess.Studio
             {
                 TaskCompletionSource<Dictionary<string, object>> removed;
                 c.Pending.TryRemove(id, out removed);
+                Action<string> removedPartial;
+                c.Partials.TryRemove(id, out removedPartial);
                 slots.Release();
             }
         }
@@ -604,6 +646,16 @@ namespace codeLess.Studio
             if (type == "pong") return;
             TaskCompletionSource<Dictionary<string, object>> tcs;
             if (string.IsNullOrEmpty(id) || !c.Pending.TryGetValue(id, out tcs)) return;
+            if (type == "completion_partial")
+            {
+                Action<string> partial;
+                if (!tcs.Task.IsCompleted && c.Partials.TryRemove(id, out partial))
+                {
+                    string first = RymiqJson.GetString(f, "completion");
+                    if (!string.IsNullOrEmpty(first)) { try { partial(first); } catch { } }
+                }
+                return;
+            }
             if (type == "completion")
             {
                 tcs.TrySetResult(f);

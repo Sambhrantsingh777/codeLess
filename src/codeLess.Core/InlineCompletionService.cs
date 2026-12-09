@@ -88,6 +88,8 @@ namespace codeLess.Studio
         /// <summary>Current line before / after the caret.</summary>
         public string LinePrefix = "";
         public string LineSuffix = "";
+        /// <summary>"typing" (as-you-type) or "invoked" (the user asked: Alt+\\ / ⌥\\). Sent to Rymiq AI as <c>intent</c>.</summary>
+        public string Intent = "typing";
     }
 
     /// <summary>A suggestion to show as ghost text at (<see cref="Line"/>, <see cref="Col"/>) of <see cref="Buffer"/>.</summary>
@@ -99,7 +101,7 @@ namespace codeLess.Studio
         public int Col;
         /// <summary>Request generation: show only while it equals <see cref="InlineCompletionService.Generation"/>.</summary>
         public int Generation;
-        /// <summary>"cache", "type-through", "rymiq", "byok" or "test".</summary>
+        /// <summary>"cache", "type-through", "rymiq", "rymiq-partial" (first line, the rest follows), "byok" or "test".</summary>
         public string Source = "";
 
         /// <summary>True when the caret is still where the suggestion was computed (check on the UI thread before showing).</summary>
@@ -125,7 +127,9 @@ namespace codeLess.Studio
         public const int MaxSuffixChars = 4000;
         public const int ByokPrefixChars = 6000;
         public const int ByokSuffixChars = 2000;
-        public const int DefaultRymiqDebounceMs = 120;
+        public const int DefaultRymiqDebounceMs = 75;
+        /// <summary>Adaptive debounce bounds (Rymiq AI, automatic setting): wait a little longer than the user's typing rhythm.</summary>
+        public const int MinAdaptiveDebounceMs = 50, MaxAdaptiveDebounceMs = 150;
         public const int DefaultByokDebounceMs = 260;
         public const int MaxLines = 12;
 
@@ -159,6 +163,17 @@ namespace codeLess.Studio
         /// <summary>&gt;= 0 overrides the debounce (tests); otherwise the setting / automatic value.</summary>
         public int DebounceMsOverride = -1;
         public Func<int, CancellationToken, Task> DelayAsync = delegate(int ms, CancellationToken ct) { return Task.Delay(ms, ct); };
+        /// <summary>Test seam with streaming: (context, vendor, onPartial, token) -> raw completion. Wins over <see cref="ProviderOverride"/>.</summary>
+        public Func<InlineCompletionContext, ByokVendor, Action<string>, CancellationToken, Task<string>> StreamingProviderOverride;
+        /// <summary>Set by the UI around an explicit request (Alt+\\): sent as intent "invoked" (longer answer allowed).</summary>
+        public bool ExplicitInvoke;
+        /// <summary>Called when a request will go to Rymiq AI soon (opens the realtime socket during the debounce). Optional.</summary>
+        public Action PrewarmProvider;
+
+        // Typing rhythm (UI thread): exponential average of the gap between edits, for the adaptive debounce.
+        private int lastRequestTick;
+        private double typingGapEmaMs = -1;
+        private bool justCompletedShown;
 
         /// <summary>A provider request failed (worker thread). Quota / plan errors also pause requests for a while.</summary>
         public event Action<Exception> RequestFailed;
@@ -236,6 +251,66 @@ namespace codeLess.Studio
             return VendorReadiness.IsRymiq(vendor) ? DefaultRymiqDebounceMs : DefaultByokDebounceMs;
         }
 
+        /// <summary>
+        /// The debounce actually used for this request. A fixed value (test override or the user's setting) wins; BYOK keeps
+        /// its default. Rymiq AI (automatic): 0 ms at natural pauses (new line, right after a suggestion was accepted, after a
+        /// block opener / assignment), otherwise a little longer than the user's typing rhythm (50-150 ms), so suggestions
+        /// come as soon as the user pauses without a request per keystroke while they type fast.
+        /// </summary>
+        public int GetAdaptiveDebounceMs(ByokVendor vendor, InlineCompletionContext ctx)
+        {
+            int fixedMs = GetDebounceMs(vendor);
+            if (DebounceMsOverride >= 0 || (settings != null && settings.InlineCompletionDebounceMs > 0)) return fixedMs;
+            if (!VendorReadiness.IsRymiq(vendor)) return fixedMs;
+            if (ExplicitInvoke) return 0;
+            bool accepted;
+            lock (gate) { accepted = justCompletedShown; justCompletedShown = false; }
+            if (accepted || IsNaturalPause(ctx)) return 0;
+            double ema;
+            lock (gate) ema = typingGapEmaMs;
+            if (ema <= 0) return fixedMs;
+            return (int)Math.Max(MinAdaptiveDebounceMs, Math.Min(MaxAdaptiveDebounceMs, ema * 1.1));
+        }
+
+        /// <summary>Caret right after a new line / indentation, a block opener or an assignment: the user is about to wait.</summary>
+        public static bool IsNaturalPause(InlineCompletionContext ctx)
+        {
+            if (ctx == null) return false;
+            string lp = ctx.LinePrefix ?? "";
+            string t = lp.TrimEnd(' ', '\t');
+            if (t.Length == 0) return lp.Length > 0 || (ctx.Line > 0 && (ctx.LineSuffix ?? "").Trim().Length == 0);
+            char last = t[t.Length - 1];
+            if (last == '{' || last == '(' || last == '[' || last == ':') return true;
+            if (lp.Length > t.Length && (last == '=' || t.EndsWith("=>", StringComparison.Ordinal) || t.EndsWith("->", StringComparison.Ordinal) || last == ',')) return true;
+            return false;
+        }
+
+        /// <summary>Opens the Rymiq AI realtime socket while the debounce runs (no-op with a test provider or when connected).</summary>
+        private void Prewarm()
+        {
+            try
+            {
+                Action warm = PrewarmProvider;
+                if (warm != null) { warm(); return; }
+                if (ProviderOverride != null || StreamingProviderOverride != null || engine == null) return;
+                RymiqAccountService a = engine.RymiqAccount;
+                if (a != null && a.IsSignedIn && a.Realtime != null) a.Realtime.Prewarm();
+            }
+            catch { }
+        }
+
+        private void NoteTypingRhythm()
+        {
+            int now = Environment.TickCount;
+            lock (gate)
+            {
+                int gap = unchecked(now - lastRequestTick);
+                lastRequestTick = now;
+                if (gap <= 0 || gap > 1500) return; // a pause, not rhythm
+                typingGapEmaMs = typingGapEmaMs <= 0 ? gap : typingGapEmaMs * 0.7 + gap * 0.3;
+            }
+        }
+
         private RymiqAccountService Account
         {
             get { return engine != null ? engine.RymiqAccount : RymiqAccountService.Shared; }
@@ -256,8 +331,11 @@ namespace codeLess.Studio
                 old = current;
                 current = cts;
             }
-            if (old != null) { try { old.Cancel(); } catch { } }
+            // The previous request is cancelled below on every path except type-through: a streaming request whose first
+            // line is being typed must live on, its final answer extends what type-through continues from.
 
+            NoteTypingRhythm();
+            bool invoked = ExplicitInvoke;
             ByokVendor vendor = null;
             try { Func<ByokVendor> f = ActiveVendorProvider; if (f != null) vendor = f(); } catch { }
             vendor = ResolveVendor(vendor);
@@ -266,6 +344,7 @@ namespace codeLess.Studio
             if (reason == null && DateTime.UtcNow < CooldownUntilUtc) { lock (gate) reason = cooldownReason; paused = true; }
             if (reason != null)
             {
+                CancelQuietly(old);
                 lock (gate) { lastSkipReason = reason; if (!paused) lastShown = null; }
                 return null;
             }
@@ -273,16 +352,19 @@ namespace codeLess.Studio
             bool rymiq = VendorReadiness.IsRymiq(vendor);
             InlineCompletionContext ctx = BuildContext(buf, buf.CursorLine, buf.CursorCol, RelativePathFor(buf),
                 rymiq ? MaxPrefixChars : ByokPrefixChars, rymiq ? MaxSuffixChars : ByokSuffixChars);
+            ctx.Intent = invoked ? "invoked" : "typing";
+            if (rymiq) Prewarm();
 
             string remainder = TryContinueShown(ctx);
             if (remainder != null)
             {
-                lock (gate) lastSkipReason = "";
+                lock (gate) { lastSkipReason = ""; if (ReferenceEquals(current, cts)) current = old; } // keep a streaming request alive
                 InlineCompletionResult instant = MakeResult(buf, ctx, remainder, gen, "type-through");
                 RememberShown(ctx, remainder);
                 return instant;
             }
 
+            CancelQuietly(old);
             string key = CacheKey(ctx, vendor);
             string cached;
             if (cache.TryGet(key, out cached))
@@ -294,7 +376,8 @@ namespace codeLess.Studio
             }
 
             lock (gate) { lastSkipReason = ""; lastShown = null; }
-            int debounce = GetDebounceMs(vendor);
+            int debounce = GetAdaptiveDebounceMs(vendor, ctx);
+            LastDebounceMs = debounce;
             CancellationToken token = cts.Token;
             Task.Run(async delegate
             {
@@ -303,14 +386,31 @@ namespace codeLess.Studio
                     if (debounce > 0) await DelayAsync(debounce, token).ConfigureAwait(false);
                     if (token.IsCancellationRequested || gen != Generation) return;
                     Interlocked.Increment(ref providerRequests);
-                    string raw = await CallProviderAsync(ctx, vendor, token).ConfigureAwait(false);
-                    if (token.IsCancellationRequested) return;
+                    string partialShown = null;
+                    // Rymiq AI may send the first line of a multi-line suggestion early: show it now, the rest replaces it.
+                    Action<string> onPartial = delegate(string rawPartial)
+                    {
+                        if (token.IsCancellationRequested || gen != Generation) return;
+                        string p = PostProcess(rawPartial, ctx);
+                        if (string.IsNullOrEmpty(p)) return;
+                        partialShown = p;
+                        RememberShown(ctx, p);
+                        if (onResult != null) onResult(MakeResult(buf, ctx, p, gen, "rymiq-partial"));
+                    };
+                    string raw = await CallProviderAsync(ctx, vendor, onPartial, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested && partialShown == null) return;
                     string text = PostProcess(raw, ctx);
                     cache.Put(key, text ?? "");
-                    if (gen != Generation || string.IsNullOrEmpty(text)) return;
+                    if (string.IsNullOrEmpty(text)) return;
+                    if (gen != Generation)
+                    {
+                        // The user kept typing through the early first line: upgrade what type-through continues from.
+                        if (partialShown != null && text.StartsWith(partialShown, StringComparison.Ordinal)) UpgradeShown(ctx, partialShown, text);
+                        return;
+                    }
                     RememberShown(ctx, text);
                     if (onResult != null)
-                        onResult(MakeResult(buf, ctx, text, gen, ProviderOverride != null ? "test" : (rymiq ? "rymiq" : "byok")));
+                        onResult(MakeResult(buf, ctx, text, gen, ProviderOverride != null || StreamingProviderOverride != null ? "test" : (rymiq ? "rymiq" : "byok")));
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
@@ -319,6 +419,12 @@ namespace codeLess.Studio
                 }
             });
             return null;
+        }
+
+        private static void CancelQuietly(CancellationTokenSource c)
+        {
+            if (c == null) return;
+            try { c.Cancel(); } catch { }
         }
 
         private DateTime CooldownUntilUtc
@@ -360,13 +466,18 @@ namespace codeLess.Studio
             lock (gate) cooldownReason = PausedReason;
         }
 
-        private Task<string> CallProviderAsync(InlineCompletionContext ctx, ByokVendor vendor, CancellationToken ct)
+        /// <summary>Debounce chosen for the last scheduled provider request (diagnostics / tests).</summary>
+        public int LastDebounceMs { get; private set; }
+
+        private Task<string> CallProviderAsync(InlineCompletionContext ctx, ByokVendor vendor, Action<string> onPartial, CancellationToken ct)
         {
+            Func<InlineCompletionContext, ByokVendor, Action<string>, CancellationToken, Task<string>> so = StreamingProviderOverride;
+            if (so != null) return so(ctx, vendor, onPartial, ct);
             Func<InlineCompletionContext, ByokVendor, CancellationToken, Task<string>> o = ProviderOverride;
             if (o != null) return o(ctx, vendor, ct);
             if (engine == null) return Task.FromResult("");
             string model = settings != null ? settings.AutocompleteModel : "";
-            return engine.RequestInlineCompletionRawAsync(vendor, ctx, VendorReadiness.IsRymiq(vendor) ? null : model, ct);
+            return engine.RequestInlineCompletionRawAsync(vendor, ctx, VendorReadiness.IsRymiq(vendor) ? null : model, onPartial, ct);
         }
 
         private static InlineCompletionResult MakeResult(EditorTabBuffer buf, InlineCompletionContext ctx, string text, int gen, string source)
@@ -589,14 +700,53 @@ namespace codeLess.Studio
             lock (gate) lastShown = s;
         }
 
+        private static int CountNewlines(string t)
+        {
+            int n = 0;
+            for (int i = 0; i < t.Length; i++) if (t[i] == '\n') n++;
+            return n;
+        }
+
+        /// <summary>
+        /// The full suggestion arrived after its early first line was shown: if type-through still follows that first line
+        /// (possibly re-anchored after the user typed part of it), continue from the full suggestion instead.
+        /// </summary>
+        private void UpgradeShown(InlineCompletionContext ctx, string partial, string full)
+        {
+            string path = ctx.FilePath + "|" + ctx.RelativePath;
+            lock (gate)
+            {
+                ShownSuggestion s = lastShown;
+                if (s == null || s.Line != ctx.Line || s.Path != path) return;
+                string anchor = ctx.LinePrefix ?? "";
+                if (s.LinePrefix == null || !s.LinePrefix.StartsWith(anchor, StringComparison.Ordinal)) return;
+                string typed = s.LinePrefix.Substring(anchor.Length);
+                if (typed + s.Text != partial || !full.StartsWith(typed, StringComparison.Ordinal)) return;
+                ShownSuggestion u = new ShownSuggestion();
+                u.Path = s.Path; u.Line = s.Line; u.LinePrefix = s.LinePrefix; u.Text = full.Substring(typed.Length);
+                lastShown = u;
+            }
+        }
+
         private string TryContinueShown(InlineCompletionContext ctx)
         {
             ShownSuggestion s;
             lock (gate) s = lastShown;
-            if (s == null || s.Line != ctx.Line || s.Path != ctx.FilePath + "|" + ctx.RelativePath) return null;
+            if (s == null || s.Path != ctx.FilePath + "|" + ctx.RelativePath) return null;
+            if (s.Line != ctx.Line)
+            {
+                // A multi-line suggestion was accepted whole (the caret is now at its end): ask for the next one at once.
+                if (s.Text.IndexOf('\n') >= 0 && ctx.Line == s.Line + CountNewlines(s.Text))
+                {
+                    string want = s.LinePrefix + s.Text;
+                    if (ctx.PrefixTailChars(want.Length) == want) { lock (gate) justCompletedShown = true; }
+                }
+                return null;
+            }
             if (ctx.LinePrefix.Length <= s.LinePrefix.Length || !ctx.LinePrefix.StartsWith(s.LinePrefix, StringComparison.Ordinal)) return null;
             string typed = ctx.LinePrefix.Substring(s.LinePrefix.Length);
             string rest = TypeThrough(s.Text, typed);
+            if (rest != null && rest.Length == 0) { lock (gate) justCompletedShown = true; } // accepted / typed it all: ask again at once
             if (string.IsNullOrEmpty(rest)) return null;
             rest = TrimSuffixOverlap(rest, ctx);
             return string.IsNullOrEmpty(rest) || rest.Trim().Length == 0 ? null : rest;

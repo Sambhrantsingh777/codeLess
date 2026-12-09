@@ -47,7 +47,7 @@ namespace codeLess.Studio
             set { autocompleteModel = value ?? ""; }
         }
 
-        /// <summary>Inline completion debounce in ms (0 = automatic: 120 ms for Rymiq AI, 260 ms for BYOK providers).</summary>
+        /// <summary>Inline completion debounce in ms (0 = automatic: Rymiq AI adapts 0-150 ms to the typing rhythm, BYOK providers 260 ms).</summary>
         public int InlineCompletionDebounceMs
         {
             get { return inlineCompletionDebounceMs; }

@@ -52,6 +52,12 @@ namespace codeLess.Avalonia.Tests
         public int RefreshDelayMs;
         public bool DisableWebSocket;
         public string CompletionText = "completion()";
+        /// <summary>When set and the request asks to stream, a completion_partial frame with this text precedes the completion.</summary>
+        public string PartialCompletionText;
+        /// <summary>Delay between the partial and the final frame (ms).</summary>
+        public int PartialToFinalDelayMs = 150;
+        /// <summary>Body of the last WebSocket "complete" frame.</summary>
+        public volatile Dictionary<string, object> LastCompleteBody;
         public Func<RecordedRymiqRequest, (int status, string body, string retryAfter)?> ChatErrorResponder;
         public bool RejectWebSocketAuth;
         /// <summary>Delay before the WebSocket handshake is accepted (slow connect).</summary>
@@ -356,9 +362,17 @@ namespace codeLess.Avalonia.Tests
                         var b = f["body"] as Dictionary<string, object>;
                         string prefix = b != null ? Convert.ToString(b["prefix"]) : "";
                         string errCode = WsErrorCode;
+                        LastCompleteBody = b;
+                        bool stream = b != null && b.TryGetValue("stream", out var sv) && sv is bool sb && sb;
+                        string partialText = PartialCompletionText;
                         _ = Task.Run(async () =>
                         {
                             await Task.Delay(5);
+                            if (stream && !string.IsNullOrEmpty(partialText) && string.IsNullOrEmpty(errCode))
+                            {
+                                await Send(new Dictionary<string, object> { ["type"] = "completion_partial", ["id"] = id, ["completion"] = partialText });
+                                await Task.Delay(PartialToFinalDelayMs);
+                            }
                             if (!string.IsNullOrEmpty(errCode))
                                 await Send(new Dictionary<string, object> { ["type"] = "error", ["id"] = id, ["error"] = new Dictionary<string, object> { ["code"] = errCode, ["message"] = "ws " + errCode } });
                             else
