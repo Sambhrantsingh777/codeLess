@@ -159,6 +159,9 @@ namespace codeLess.AvaloniaApp
         {
             var w = new MainWindow(workspacePath);
             RegisterWindow(w);
+            // Opened from a terminal (`codeless <folder>`) or the Dock while another app is active: activate first, so a
+            // late activation does not re-key / raise the previous window above the new one (see MacWindowZOrder).
+            MacWindowZOrder.ActivateApp();
             w.Show();
             w.RestoreWorkspaceSession();
             return w;

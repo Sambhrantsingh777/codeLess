@@ -41,6 +41,7 @@ namespace codeLess.AvaloniaApp
         {
             if (this.WindowState == WindowState.Minimized)
                 this.WindowState = WindowState.Normal;
+            MacWindowZOrder.ActivateApp();
             this.Activate();
             this.Focus();
             App.WindowManager?.NotifyWindowActivated(this);

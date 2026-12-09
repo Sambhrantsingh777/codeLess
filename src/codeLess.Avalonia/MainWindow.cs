@@ -564,6 +564,7 @@ namespace codeLess.AvaloniaApp
             codeLess.Studio.IdeSettingsWatcher.OnSettingsFileChanged += OnSettingsFileChanged;
             codeLess.Studio.IdePersistentSettings.OnSettingsSavedInProcess += OnSettingsFileChanged;
             Activated += (s, e) => App.WindowManager?.NotifyWindowActivated(this);
+            MacWindowZOrder.Attach(this); // macOS: the focused window must also be the front one (Avalonia raises it late)
 
             // When the user switches away, give back memory freed by editing / terminal bursts (throttled: 1/min).
             Deactivated += (s, e) => ProcessMemoryTrimmer.Trim(compactManagedHeap: true); // user is elsewhere: no visible cost

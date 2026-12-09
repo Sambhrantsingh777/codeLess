@@ -40,6 +40,15 @@ namespace codeLess.AvaloniaApp
                 report["mainMenu"] = OperatingSystem.IsMacOS() ? MacSelfTestNative.DumpMainMenu() : null;
                 report["ctrlTabBridgeInstalled"] = MacCtrlTabBridge.IsInstalled;
                 Write();
+                if (OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("CODELESS_SELFTEST_MULTIWINDOW") == "1")
+                {
+                    report["multiWindow"] = await RunMultiWindowProbeAsync();
+                    report["result"] = "completed";
+                    Write();
+                    SuppressUnsavedPrompts = true;
+                    Close();
+                    Environment.Exit(0);
+                }
 
                 string ws = workspaceRoot ?? "";
                 string a = Path.Combine(ws, "a.txt"), b = Path.Combine(ws, "b.txt");
