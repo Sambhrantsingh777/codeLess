@@ -1,3 +1,16 @@
+# codeLess v3.5.3
+
+## Faster autocomplete (Rymiq AI)
+
+- **Suggestions come sooner**: instead of always waiting 120 ms after each keystroke, codeLess asks at once at natural pauses (a new line, after `{ ( [ :` or `= `, right after you accept a suggestion, or when you press ⌥\ / Alt+\), and otherwise waits only slightly longer than your own typing rhythm (50-150 ms).
+- **No connection wait on the first suggestion**: the realtime connection to Rymiq AI opens while you type, so the first suggestion no longer waits for connect and sign-in.
+- **Ready for the faster Rymiq AI service**: codeLess now lets the service size each answer (short for a single line, longer when you press ⌥\ / Alt+\) and shows the first line of a multi-line suggestion as soon as it arrives; keep typing it and the rest still follows. These take effect as the service update rolls out, with no further app update needed.
+
+## Fixed
+
+- **macOS, several windows**: switching between codeLess windows could leave one window stuck in front of the other, and clicking the window behind did not bring it forward (most often after opening a folder with `codeless <folder>` from a terminal). The focused window is now always the front one.
+- **Terminal overwriting typed text**: programs that type into the middle of a line with insert mode on overwrote the rest of the line, and enlarging the terminal could move the cursor onto the previous line so the next output overwrote it. Both are fixed (macOS, Linux and Windows); line editing is now checked against real zsh and bash sessions.
+
 # codeLess v3.5.2
 
 ## Rymiq AI
